@@ -108,6 +108,10 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     : magazine(n.ammo, cfg);
   /* 재장전 속도 합이 100% 를 넘으면 즉시 재장전으로 본다 (최소 1프레임) */
   const reloadNow = () => Math.max(1, Math.round(n.reload * FPS * (1 - ((cfg.reloadPct || 0) + (live?.reload?.() || 0)) / 100)));
+  /* 엄폐 모션 (진단용 cfg.coverMotion = {pre, post, shift, recover}): 엄폐마다 들어가는 모션 post f 와 나오는 모션 pre f 를 엄폐 구간에 붙인다 */
+  const CM = cfg.coverMotion;
+  const motion = CM ? (CM.pre || 0) + (CM.post || 0) : 0;
+  const motionShift = CM?.shift ? motion : 0;   // shift: 사격 재개도 모션만큼 늦춘다
 
   const p = rule.periodic;
   if (p) for (let t0 = start + p.first; t0 <= horizon; t0 += p.every) for (const o of p.offsets) add(t0 + o, p.units, 0, 0, 1);
@@ -135,8 +139,8 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
         const reloadFrames = reloadNow();
         st.ammo = ammoMaxNow();
         rpm = n.rof0;
-        yield { cover: [Math.round(f) + 1, Math.round(f + reloadFrames)] };
-        f += reloadFrames;
+        yield { cover: [Math.round(f) + 1, Math.round(f + reloadFrames) + motion] };
+        f += reloadFrames + motionShift;
       } else {
         st.ammo = Math.min(st.ammo, ammoMaxNow());
         f += Math.max(FPS * 60 / rpm, 1);
@@ -156,7 +160,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     if (rule.fixedCharge) return baseCharge;
     const all = [...speeds, ...extra, ...liveCharge()];
     const cut = chargeCut(sumChargeSpeed(all));
-    return Math.max(1, (baseCharge - cut * (rule.chargeScale || 1)) * (1 + slowOf(all) / 100));
+    return Math.max(1, (baseCharge - cut * (rule.chargeScale || 1)) * (1 + slowOf(all) / 100) + Math.round((live?.chargeTime?.() || 0) * FPS));
   };
   const recover = rule.recover ?? 16;
   const land = cfg.noLand ? 0
@@ -240,8 +244,8 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
       /* 연사를 다 쏘면 남은 탄환이 제거되어 재장전하고, 예열(차지 속도 중첩)부터 다시 쌓는다 (라플라스 : 얼티밋 히어로 S1) */
       const end = t + land + rule.stream.every * magazine(rule.stream.count, cfg);
       const reload = reloadNow();
-      yield { cover: [Math.round(end) + 1, Math.round(end + reload)] };
-      t = end + reload + chargeFrames([]);
+      yield { cover: [Math.round(end) + 1, Math.round(end + reload) + motion] };
+      t = end + reload + motionShift + chargeFrames([]);
       shots = 0;
       st.ammo = ammoMaxNow();
       continue;
@@ -270,13 +274,14 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     if (st.ammo <= 0) {
       const reload = reloadNow();
       st.ammo = ammoMaxNow();
-      yield { cover: [Math.round(t) + 1, Math.round(t + reload)] };
-      t += reload + (charged ? chargeFrames(extra) : 0);
+      yield { cover: [Math.round(t) + 1, Math.round(t + reload) + motion] };
+      t += reload + motionShift + (charged ? chargeFrames(extra) : 0);
     } else {
       st.ammo = Math.min(st.ammo, ammoMaxNow());
       /* 연속 차지 사격 니케(연사 속도 rof > 60)와 rule.noCover 니케는 사격 사이에 엄폐하지 않고 바로 다음 차지에 들어간다. */
-      if (charged && !((n.rof ?? 60) > 60) && !rule.noCover) yield { cover: [Math.round(t) + 1, Math.round(t + Math.min(recover, next))] };
-      t += next;
+      const rm = CM?.recover ? motion : 0;
+      if (charged && !((n.rof ?? 60) > 60) && !rule.noCover) yield { cover: [Math.round(t) + 1, Math.round(t + Math.min(recover, next)) + rm] };
+      t += next + (CM?.shift && charged && !((n.rof ?? 60) > 60) && !rule.noCover ? rm : 0);
     }
   }
 }
@@ -297,7 +302,7 @@ export function nikkeEvents(data, rid, cfg, pos, side, horizon = HORIZON) {
 
 /* 체인 순서 - P1 부터 차례로 훑어 그 단계를 쓸 수 있는 첫 니케를 고른다. 전 단계 버스트(레드 후드)도 후보이고, out(pos) 가 참인 칸은 뺀다.
    재진입 니케는 순수하게 그 단계인 다른 니케가 있어야 이어진다. 필수 재진입(티아 등)이 없으면 체인이 끊기고, 아니스 : 스타는 건너뛴다. */
-export function burstChain(data, team, out = () => false) {
+export function burstChain(data, team, out = () => false, noReuse = false) {
   /* assistStep: 기본 버스트 단계가 그 단계인 다른 아군이 없으면 그 단계로 바뀐다 (라피 : 레드 후드 전투 보조) */
   const base = team.map(s => s?.rid && data.nikkes[s.rid]?.step);
   const stepOf = (rid, pos) => {
@@ -307,14 +312,17 @@ export function burstChain(data, team, out = () => false) {
   const slots = team.map((s, pos) => (s?.rid ? { ...s, pos, step: stepOf(s.rid, pos) } : null))
     .filter(x => x && !out(x.pos));
   const used = new Set();
-  const take = test => {
-    const s = slots.find(x => !used.has(x.pos) && test(x));
+  const take = (test, again = null) => {
+    const s = slots.find(x => (!used.has(x.pos) || x.pos === again) && test(x));
     if (s) used.add(s.pos);
     return s || null;
   };
   const chain = [];
   for (let stage = 1; stage <= 3; stage++) {
-    const s = take(x => x.step === stage || x.step === 0);
+    /* 레드 후드(burstReuse): 앞 단계를 쓴 뒤 재사용 시간이 초기화되어 다음 단계 후보로 다시 들어간다 (자리 순서는 그대로) */
+    const prev = chain.at(-1);
+    const reuse = !noReuse && prev && stage >= 2 && data.nikkes[prev.rid]?.burstReuse ? prev.pos : null;
+    const s = take(x => x.step === stage || x.step === 0, reuse);
     if (!s) return null;
     chain.push(s);
     const re = ruleOf(data, s.rid, s.cfg?.treasure).reenter;

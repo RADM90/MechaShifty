@@ -56,7 +56,7 @@ function makeSide(data, input, horizon, opts) {
     if (!s?.rid) return null;
     const d = withFavorite(data.nikkes[s.rid], s.cfg);
     const rule = ruleOf(data, s.rid, s.cfg?.treasure);
-    const cfg = { ...(s.cfg || {}), chargeValues: [...(s.cfg?.chargeValues || [])], ammoParts: [...(s.cfg?.ammoParts || [])] };
+    const cfg = { ...(s.cfg || {}), chargeValues: [...(s.cfg?.chargeValues || [])], ammoParts: [...(s.cfg?.ammoParts || [])], coverMotion: opts.coverMotion ?? null };
     const doll = cfg.doll || {};
     const cover = (s.stats.coverBase ?? COVER_BASE) * (opts.coverScale ?? 1) * (1 + (doll.coverHp || 0) / 100)
       + s.stats.hp * (cfg.coverCasterPct || 0) / 100;
@@ -88,18 +88,22 @@ function makeSide(data, input, horizon, opts) {
       chargeFix: () => { const v = vals('chargeFix'); return v.length ? Math.round(v[v.length - 1] * FPS) : null; },
       warm: () => vals('warmUp').reduce((x, y) => x + y, 0),
       pelletFix: () => { const v = vals('pelletFix'); return v.length ? v[v.length - 1] : null; },
-      infinite: () => !!sl.d.mode?.infinite && inMode(sl, sl.st.now),
+      /* 장탄 수 무한: 무기 변경 효과 또는 버프 (그레이브 미래 예지) */
+      infinite: () => (!!sl.d.mode?.infinite && inMode(sl, sl.st.now)) || vals('infiniteAmmo').length > 0,
       ammoParts: () => vals('ammoPct'),
       reload: () => vals('reloadSpd').reduce((x, y) => x + y, 0),
       pellets: () => vals('pellets').reduce((x, y) => x + y, 0),
       ammoFlat: () => vals('ammoFlat').reduce((x, y) => x + y, 0),
       rof: () => vals('rofUp').reduce((x, y) => x + y, 0),
+      /* 차지 시간 N초 ▼ (마나 S2): 초 단위로 더한다 */
+      chargeTime: () => vals('chargeTime').reduce((x, y) => x + y, 0),
     };
     /* 부활하면 그 프레임부터 새로 쏜다 */
     sl.newStream = start => { sl.st.t = start; sl.stream = shotStream(data, sl.rid, sl.cfg, sl.pos, input.side, horizon, live, sl.st, start); };
     sl.newStream(0);
   });
   let aura = 0;
+  slots.forEach(sl => { if (sl) sl.team = slots; });
   slots.forEach(sl => {
     if (sl?.rule.aura) aura += sl.d.rate * lvOf(sl.rule.aura, sl.cfg.skills) / 100;
   });
@@ -130,7 +134,7 @@ const magazineOf = (sl, f) => sl.rule.noReload ? Infinity : magazine(sl.d.ammo, 
 
 /* 아군 대상 고르기. block.filter: { cls, element, weapon } (클래스·코드·무기), block.leftmost: 왼쪽부터 n 기.
    block.excludeSelf / includeSelf: '자신을 제외한' / '자신과'. */
-function matches(sl, flt) {
+function matches(sl, flt, f = 0) {
   if (!flt) return true;
   if (flt.cls && sl.d.cls !== flt.cls) return false;
   if (flt.element && sl.d.element !== flt.element) return false;
@@ -138,7 +142,8 @@ function matches(sl, flt) {
   if (flt.squad && sl.d.squad !== flt.squad) return false;
   if (flt.step && sl.d.step !== flt.step) return false;
   if (flt.cast != null && (sl.castAt != null) !== flt.cast) return false;
-  if (flt.state && !(sl.state[flt.state]?.until >= 0 && sl.state[flt.state].stacks > 0)) return false;
+  if (flt.state && !(sl.state[flt.state]?.until >= f && sl.state[flt.state].stacks > 0)) return false;
+  if (flt.rid && sl.rid !== flt.rid) return false;
   return true;
 }
 function allyTargets(block, caster, slots, f = 0) {
@@ -146,11 +151,16 @@ function allyTargets(block, caster, slots, f = 0) {
     /* 전투불능 상태 최종 공격력이 가장 높은 아군 (라푼젤 부활) */
     return slots.filter(x => x && !x.alive).sort((a, b) => b.stats.atk - a.stats.atk || a.pos - b.pos).slice(0, 1);
   }
+  /* 전투불능 상태 아군 전체 (라푼젤 : 생츄어리 나노 입자 투여) */
+  if (block.to === 'deadAll') {
+    const dead = slots.filter(x => x && !x.alive && matches(x, block.filter, f));
+    return block.n ? dead.slice(0, Math.max(1, Math.round(atSkill(block.n, caster.cfg.skills, block.skill)))) : dead;
+  }
   const alive = slots.filter(x => x?.alive !== false && x);
   const n = Math.max(1, Math.round(atSkill(block.n, caster.cfg.skills, block.skill) || 1));
   /* filter.squad === 'own' 은 시전자와 같은 스쿼드 */
   const flt = block.filter?.squad === 'own' ? { ...block.filter, squad: caster.d.squad } : block.filter;
-  let pool = alive.filter(x => matches(x, flt) && !(block.excludeSelf && x === caster));
+  let pool = alive.filter(x => matches(x, flt, f) && !(block.excludeSelf && x === caster));
   switch (block.to) {
     case 'self': return [caster];
     case 'allyAll': case 'allyFilter': break;
@@ -164,16 +174,26 @@ function allyTargets(block, caster, slots, f = 0) {
     case 'allyLowestAtk':
       pool = [...pool].sort((a, b) => effectiveAtk(a, f) - effectiveAtk(b, f) || a.pos - b.pos).slice(0, n);
       break;
+    case 'allyLongestCharge': pool = [...pool].sort((a, b) => (b.d.charge || 0) - (a.d.charge || 0) || a.pos - b.pos).slice(0, n); break;
     case 'allyLowestCover': pool = [...pool].sort((a, b) => a.cover - b.cover || a.pos - b.pos).slice(0, n); break;
     case 'coverBroken': pool = pool.filter(x => x.cover <= 0).slice(0, n); break;
     case 'neighbors': pool = alive.filter(x => Math.abs(x.pos - caster.pos) === 1); break;
+    case 'allyRight': pool = alive.filter(x => x.pos === caster.pos + 1); break;
+    case 'allyHighestDef': pool = [...pool].sort((a, b) => b.stats.def - a.stats.def || a.pos - b.pos).slice(0, n); break;
+    /* 나의 왕 (차임): 크라운이 있으면 크라운, 없으면 자신을 제외한 공격력이 가장 높은 아군 (가정) */
+    case 'allyKing': {
+      const others = alive.filter(x => x !== caster);
+      const king = others.find(x => x.rid === block.rid);
+      pool = king ? [king] : others.sort((a, b) => effectiveAtk(b, f) - effectiveAtk(a, f) || a.pos - b.pos).slice(0, 1);
+      break;
+    }
     case 'selfAndLowerDef': pool = alive.filter(x => x === caster || x.stats.def < caster.stats.def); break;
     default: return [];
   }
   if (block.includeSelf && !pool.includes(caster) && caster.alive !== false) pool = [caster, ...pool];
   return pool;
 }
-const ALLY_TO = new Set(['deadHighestAtk', 'self', 'allyAll', 'allyFilter', 'allyLeftmost', 'allyLowestHp', 'allyHighestAtk', 'allyLowestAtk', 'allyLowestCover',
+const ALLY_TO = new Set(['deadHighestAtk', 'deadAll', 'allyLongestCharge', 'allyRight', 'allyKing', 'allyHighestDef', 'self', 'allyAll', 'allyFilter', 'allyLeftmost', 'allyLowestHp', 'allyHighestAtk', 'allyLowestAtk', 'allyLowestCover',
   'coverBroken', 'neighbors', 'selfAndLowerDef']);
 
 /* ── 스킬 발동 기록 (화면의 타임라인용) ─────────────────────
@@ -207,8 +227,11 @@ function logSkill(side, sl, f, skill, src, items = [], extra = {}) {
    atkBase 가 없는 입력(예전 호출)은 stats.atk 에 공증이 이미 곱해진 값으로 본다. */
 function effectiveAtk(sl, f) {
   const s = sl.stats;
-  if (s.atkBase == null) return Math.max(1, s.atk * (1 + buffSum(sl, 'atk', f) / 100) + buffSum(sl, 'atkFlat', f));
-  return Math.max(1, s.atkBase * (1 + (s.atkPct || 0) + buffSum(sl, 'atk', f) / 100) + (s.atkAdd || 0) + buffSum(sl, 'atkFlat', f));
+  /* atkPerLost: 잃은 체력 1% 당 공격력 N% ▲ (길로틴 S2) */
+  const perLost = buffSum(sl, 'atkPerLost', f);
+  const pct = buffSum(sl, 'atk', f) + (perLost ? perLost * Math.max(0, 1 - sl.hp / maxHpOf(sl, f)) * 100 : 0);
+  if (s.atkBase == null) return Math.max(1, s.atk * (1 + pct / 100) + buffSum(sl, 'atkFlat', f));
+  return Math.max(1, s.atkBase * (1 + (s.atkPct || 0) + pct / 100) + (s.atkAdd || 0) + buffSum(sl, 'atkFlat', f));
 }
 
 const critRateOf = (att, f, how = {}) => Math.min(1, (att.stats.critRate ?? 0.15) + buffSum(att, 'critRate', f) / 100
@@ -223,7 +246,9 @@ function dealMultiplier(att, tgt, f, side, opts, how) {
   const fb = side.fbUntil >= f ? 0.5 : 0;
   const core = how.core ? 1 + buffSum(att, 'coreUp', f) / 100 : 0;
   /* 엄폐물은 코드가 없고, 니케에게 걸린 받는 대미지 증감도 받지 않는다. */
-  const beats = !how.cover && BEATS[att.d.element] === tgt.d.element;
+  /* beatsAlso: '{코드} 코드 적에게 우월 코드 대미지 적용' (라피 : 레드 후드, 슈가 애장품) */
+  const beats = !how.cover && (BEATS[att.d.element] === tgt.d.element
+    || att.buffs.some(b => b.kind === 'beatsAlso' && b.element === tgt.d.element && b.until >= f));
   /* 우월 코드 계수 = 110% + 우코 옵션 + 우월 코드 대미지 ▲ 버프 */
   const code = beats ? 1 + ELEMENT_BONUS + (s.elementBonus || 0) + buffSum(att, 'beatsUp', f) / 100 : 1;
   /* 공격 대미지 ▲ 묶음: 관통·폭발·순차·방무·지속·버스트(광역/단일) 대미지 ▲ 는 해당 공격에만 더한다. */
@@ -243,17 +268,28 @@ function dealMultiplier(att, tgt, f, side, opts, how) {
 }
 
 /* 회복을 받으면 healedAt 을 남긴다 - '회복 효과 적용 시' (크라운 S2) 발동용 */
-const restore = (t, amount, f = 0) => {
+const restore = (t, amount, f = 0, shared = false) => {
   if (!t.alive) return;
+  /* 체력 회복 균등 분배 (나유타 S1): 받은 회복을 분배가 걸린 살아 있는 아군이 똑같이 나눠 받는다 */
+  if (!shared && t.healShareUntil >= f && t.team) {
+    const group = t.team.filter(x => x?.alive && x.healShareUntil >= f);
+    if (group.length > 1) {
+      for (const m of group) restore(m, amount / group.length, f, true);
+      return;
+    }
+  }
   const max = maxHpOf(t, f), got = amount * (1 + buffSum(t, 'healUp', f) / 100);
   const over = t.hp + got - max;
   t.hp = Math.min(max, t.hp + got);
+  /* 인법 IFAK (델타 : 닌자 시프): 유지 시간 동안 받은 회복량을 충전한다 */
+  if (t.ifak && t.ifak.until >= f) t.ifak.sum = Math.min(t.ifak.cap, t.ifak.sum + got);
   /* 초과 회복 저장 (앵커 : 이노센트 메이드 등) - 넘친 만큼 보호막으로 */
   if (over > 0 && t.store && t.store.until >= f) {
     const room = Math.max(0, t.store.cap - (t.shieldUntil >= f ? t.shield : 0));
     if (room > 0) { t.shield = (t.shieldUntil >= f ? t.shield : 0) + Math.min(room, over); t.shieldUntil = Math.max(t.shieldUntil, t.store.until); }
   }
-  if (amount > 0) t.healedAt = f;
+  if (amount > 0) { t.healedAt = f; t.healedFrom = t.healedBy ?? null; }
+  t.healedBy = null;
 };
 
 /* 공격 한 번(사격 한 발, 버스트 대미지 한 줄)의 번호. null 이면 공격마다 따로 센다.
@@ -263,9 +299,13 @@ const newAttack = () => (attackId = ++attackSeq);
 const sharedOn = (side, f) => !!side && side.sharedUntil >= f && side.shared > 0;
 
 /* 받는 대미지 분배 - 묶인 아군이 살아 있으면 똑같이 나눠 받는다 (자칼·아니스 S2). */
+let shieldUp = 1;   // 보호막에 가하는 대미지 ▲ (지금 공격하는 니케)
+let hitProcNow = false;   // 지금 '명중 시 대상에게'(to: hit) proc 을 적용 중인지
 function takeDamage(tgt, dmg, f, tgtSide) {
   const group = tgt.share && tgt.shareUntil >= f ? tgt.share.filter(x => x.alive) : null;
   if (group && group.length > 1 && group.includes(tgt)) {
+    /* 베이 S2: 자신의 엄폐물도 차등 분배에 들어가 엄폐물 최대 체력 비율만큼 받는다 */
+    const covers = tgt.shareWeighted ? group.filter(m => m.shareCoverUntil >= f && m.cover > 0) : [];
     /* 나눠 받는 조각은 한 대미지라 공용 보호막에서 차례로 빠진다 */
     const id = attackId;
     if (id != null && tgtSide?.sharedHitId === id) return;
@@ -273,8 +313,9 @@ function takeDamage(tgt, dmg, f, tgtSide) {
     attackId = null;
     /* 차등 분배(베이)는 최대 체력 비율로, 균등 분배는 똑같이 */
     const w = tgt.shareWeighted ? group.map(m => maxHpOf(m, f)) : group.map(() => 1);
-    const sum = w.reduce((a, b) => a + b, 0);
+    const sum = w.reduce((a, b) => a + b, 0) + covers.reduce((a, m) => a + m.coverMax, 0);
     group.forEach((m, i) => absorb(m, dmg * w[i] / sum, f, tgtSide));
+    for (const m of covers) m.cover = Math.max(0, m.cover - dmg * m.coverMax / sum);
     attackId = id;
     return;
   }
@@ -293,39 +334,62 @@ function absorb(tgt, dmg, f, tgtSide) {
   if (tgt.shieldUntil >= f && tgt.shield > 0) {
     /* 보호막 무적(레이블 망상 공유) 동안은 보호막이 줄지 않고 대미지를 전부 막는다 */
     if (tgt.shieldLockUntil >= f) return;
-    const used = Math.min(tgt.shield, left);
+    const used = Math.min(tgt.shield, left * shieldUp);
     tgt.shield -= used;
-    left -= used;
+    left -= used / shieldUp;
   }
   if (attackId != null && tgtSide?.sharedHitId === attackId) return;   // 이 공격은 이미 공용 보호막을 맞혔다
   if (left > 0 && sharedOn(tgtSide, f)) {
     if (attackId != null) tgtSide.sharedHitId = attackId;
-    const used = Math.min(tgtSide.shared, left);
+    const used = Math.min(tgtSide.shared, left * shieldUp);
     tgtSide.shared -= used;
-    left -= used;
+    left -= used / shieldUp;
   }
+  tgt.absorbed = (tgt.absorbed || 0) + dmg - left;
   tgt.hp -= left;
   if (tgt.undyingUntil >= f && tgt.hp < 1) tgt.hp = 1;
+  /* '전투불능에 이르는 공격에 피격 시' (마키마 S2): 체력 1 로 버티고 다음 프레임에 그 proc 을 터뜨린다 */
+  if (tgt.hp < 1 && tgt.procs) {
+    const p = tgt.procs.find(q => q.on === 'lethal' && (q.pending || q.fired < (q.limit ? atSkill(q.limit, tgt.cfg.skills, q.skill) : 1)));
+    if (p) { tgt.hp = 1; p.pending = true; }
+  }
 }
 
 function strike(att, tgt, pct, f, side, foe, opts, how = {}) {
   if (!tgt.alive || tgt.invulnUntil >= f) return;
   /* hpAtk: '최종 최대 체력의 N% 를 공격력으로 합산한' 대미지 */
-  const atk = effectiveAtk(att, f) + (how.hpAtk ? maxHpOf(att, f) * atSkill(how.hpAtk, att.cfg.skills) / 100 : 0);
+  /* hpOnly: '최대 체력의 N% 를 공격력으로 환산한' 대미지 (킬로) - 공격력 대신 그 값만 쓴다 */
+  const atk = (how.hpOnly ? 0 : effectiveAtk(att, f)) + (how.hpAtk ? maxHpOf(att, f) * atSkill(how.hpAtk, att.cfg.skills) / 100 : 0);
   /* 잃은 체력 1% 당 방어력 N% ▲ (목단 S1) */
   const lost = Math.max(0, 1 - tgt.hp / maxHpOf(tgt, f)) * 100;
   const defPct = (tgt.doll.def || 0) + buffSum(tgt, 'def', f) + buffSum(tgt, 'defPerLost', f) * lost;
   const def = Math.max(0, tgt.stats.def * (1 + defPct / 100) + buffSum(tgt, 'defFlat', f));
   const base = how.ignoreDef ? atk : Math.max(1, atk - def);
   const dmg = base * pct * dealMultiplier(att, tgt, f, side, opts, how);
+  shieldUp = 1 + buffSum(att, 'shieldDmgUp', f) / 100;
   takeDamage(tgt, dmg, f, foe);
+  shieldUp = 1;
   /* 사망 원인 기록: 마지막으로 때린 니케와 공격 종류 */
   tgt.lastHit = { rid: att.rid, src: how.src || (how.dot ? 'dot' : 'skill'), f };
   att.dealt += dmg;
+  if (att.bomb && !how.bomb) bombAdd(att, dmg, f, side, foe, opts);
+  if (tgt.stigmaRef && !how.stigma && tgt.stigmaRef.until >= f) tgt.stigmaRef.sum += dmg;
+  if (how.src === 'shot') att.lastShot = { t: tgt, dmg, f };
   const steal = buffSum(att, 'lifesteal', f);
-  if (steal) restore(att, (dmg * steal) / 100, f);
+  if (steal) { att.healedBy = att; restore(att, (dmg * steal) / 100, f); }
   opts.onHit?.({ f, att, tgt, dmg, how });
   if (!how.dot) onHitTaken(tgt, att, f, foe, side, opts);
+}
+
+/* 누적 폭발 (트로니 T.Rony 봄버): 시전자가 주는 대미지의 일부를 쌓고, 시전자 공격력 x cap% 에 닿으면 대상과 양옆 적에게 분배 대미지 후 해제 */
+function bombAdd(att, dmg, f, side, foe, opts) {
+  const b = att.bomb;
+  if (!b.t.alive || b.until < f) { att.bomb = null; return; }
+  b.sum += dmg * b.ratio / 100 * (1 + buffSum(att, 'bombUp', f) / 100);
+  if (b.sum < effectiveAtk(att, f) * b.cap / 100) return;
+  att.bomb = null;
+  const near = foe.slots.filter(x => x?.alive && Math.abs(x.pos - b.t.pos) <= 1);
+  for (const x of near) strike(att, x, b.cap / 100 / near.length, f, side, foe, opts, { split: true, bomb: true, src: 'bomb' });
 }
 
 /* 피격 시 발동: every(N회 피격), chance(확률 - 기댓값으로 쌓아 1 이 되면 발동), limit(전투 중 횟수), cool(재발동 대기 프레임). */
@@ -389,14 +453,21 @@ function spreadFrom(att, foe, primary) {
 function aimOf(att, foe, f) {
   const order = (fromRight(att, foe) ? [4, 3, 2, 1, 0] : [0, 1, 2, 3, 4]).map(p => foe.slots[p]);
   const visibleAt = (g, skip) => order.find(x => x?.alive && x !== skip && x.stealthUntil < g && !isHidden(x, g));
+  /* 대상이 숨은 뒤 이 프레임 수만큼은 그대로 쏜다 (그동안은 엄폐물에 맞는다). 진단용 opts.retargetDelay, 기본 0 = 즉시 바꿈 */
+  const delay = foe.opts?.retargetDelay ?? 0;
+  const lock = foe.opts?.chargeLock && att.d.charge > 0 && (foe.opts.chargeLock !== 'SR' || att.d.weapon === 'SR');
   if (!att.aim?.alive || att.aimReset || att.aim.stealthUntil >= f) {
-    att.aim = visibleAt(f) || order.find(x => x?.alive && x.stealthUntil < f) || order.find(x => x?.alive);
+    att.aim = (lock && visibleAt(Math.max(0, f - att.d.charge))) || visibleAt(f) || order.find(x => x?.alive && x.stealthUntil < f) || order.find(x => x?.alive);
     att.aimReset = false;
-  } else {
+    att.aimHid = null;
+  } else if (!lock) {
+    /* 진단용 opts.chargeLock ('all' | 'SR'): 차지 무기는 차지 시작 때 고른 대상을 재장전·사망 전까지 유지한다 (숨으면 엄폐물에 맞는다) */
     for (let g = (att.aimAt ?? f) + 1; g <= f; g++) {
-      if (!isHidden(att.aim, g)) continue;
+      if (!isHidden(att.aim, g)) { att.aimHid = null; continue; }
+      att.aimHid ??= g;
+      if (g - att.aimHid < delay) continue;
       const next = visibleAt(g, att.aim);
-      if (next) att.aim = next;
+      if (next) { att.aim = next; att.aimHid = null; }
     }
   }
   att.aimAt = f;
@@ -434,7 +505,7 @@ function shotPercent(att, f) {
   if (inMode(att, f)) {
     const m = d.mode;
     const charge = m.fullCharge > 100 ? (m.fullCharge / 100) * mul + up : 1;
-    return (atSkill(m.pct, att.cfg.skills) / 100) * charge;
+    return (atSkill(m.pct, att.cfg.skills, m.skill) / 100) * charge;
   }
   /* CDN 의 샷건 대미지는 펠릿 합계라 펠릿 수를 곱하지 않는다. 연장 무기만 총구 수를 곱한다.
      SG·SMG 소장품의 일반 공격 배율은 무기 변경 중에는 안 들어간다. */
@@ -442,25 +513,29 @@ function shotPercent(att, f) {
   return (d.damage / 100) * (1 + ((att.doll.normalMul || 0) + buffSum(att, 'normalMul', f)) / 100) * d.muzzle * charge;
 }
 
+/* 생존 한정 효과('자신이 생존해 있을 때 한하여')를 거는 동안의 시전자. 그 시전자가 쓰러지면 runDeaths 가 버프를 지운다. */
+let buffOwner = null, buffTag = null;
 function pushBuff(t, kind, value, until, key, stack) {
+  /* tag: 이름 붙은 상태가 풀리면 같이 지울 버프 (tagClear) - 지금 거는 효과의 tag */
+  const owner = { ...(buffOwner ? { owner: buffOwner } : {}), ...(buffTag ? { tag: buffTag } : {}) };
   if (key == null) {
-    t.buffs.push({ kind, value, until });
+    t.buffs.push({ kind, value, until, ...owner });
     return;
   }
   const had = t.buffs.find(b => b.key === key);
   if (!had) {
-    t.buffs.push({ kind, value, until, key, stacks: 1, base: value, max: stack || 1 });
+    t.buffs.push({ kind, value, until, key, stacks: 1, base: value, max: stack || 1, ...owner });
     return;
   }
   had.until = until;
   if (stack > 1) {
     had.stacks = Math.min(stack, had.stacks + 1);
     had.value = value * had.stacks;
-  }
+  } else had.value = value;   // 다시 걸면 지금 값으로 (용사 레벨 수 X N% 처럼 값이 커지는 효과)
 }
 
 /* 주는 회복량 ▲ (힐링 큐브) */
-const healGiven = sl => 1 + (sl.cfg.cubeHealGiven || 0) / 100;
+const healGiven = (sl, f) => 1 + ((sl.cfg.cubeHealGiven || 0) + buffSum(sl, 'healGiven', f)) / 100;
 
 /* 효과 목록을 대상들에게 적용한다. key 가 있으면 같은 효과는 중첩 규칙대로 갱신한다. */
 /* 적에게 거는 해로운 효과 - 해로운 효과 면역이면 막힌다. */
@@ -468,17 +543,23 @@ const HARMFUL = new Set(['vuln', 'stun', 'taunt', 'atkDown', 'defDown', 'defCast
 
 function applyItems(caster, targets, items, f, side, foe, opts, skillKey, keyBase, spread = false, extraHow = {}) {
   const outer = attackId;
-  try { applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, keyBase, spread, extraHow); } finally { attackId = outer; }
+  try { applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, keyBase, spread, extraHow); } finally { attackId = outer; buffTag = null; }
 }
 function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, keyBase, spread, extraHow) {
   const skills = caster.cfg.skills;
   items.forEach((item, i) => {
     attackId = null;
+    buffTag = null;
     /* scaleState: 거는 순간 시전자 상태 중첩 수를 곱한다 (마스트 : 로망틱 메이드 'N% X 취기 중첩 수') */
-    const value = atSkill(item.v, skills, skillKey) * (item.scaleState ? (caster.state[item.scaleState]?.stacks || 0) : 1);
-    const until = f + Math.round(atSkill(item.dur, skills, skillKey) * FPS);
+    /* 값이 없는 플래그 효과(관통 특화, 일반 공격 방어력 무시 등)는 1 로 둬서 buffSum > 0 으로 켜졌는지 본다 */
+    /* boost: 시전자의 그 종류 버프만큼 값이 오른다 (브래디 '맛의 여운 효과 N% ▲') */
+    const value = (item.v ? atSkill(item.v, skills, skillKey) : 1) * (item.scaleState ? (caster.state[item.scaleState]?.stacks || 0) : 1)
+      * (item.boost ? 1 + buffSum(caster, item.boost, f) / 100 : 1);
+    /* durState: 유지 시간 X 시전자 상태 중첩 수 (레이블 '{N}초 X 망상 파괴 횟수만큼 유지') */
+    const until = f + Math.round(atSkill(item.dur, skills, skillKey) * FPS * (item.durState ? (caster.state[item.durState]?.stacks || 0) : 1));
     const key = keyBase ? `${keyBase}:${i}` : null;
     if (item.when && !condOk(caster, item.when, f, side)) return;
+    buffTag = item.tag || null;
     if (item.kind === 'damage' && (item.count || item.countState)) {
       /* 순차 공격 - 무작위 대상은 살아 있는 적을 돌아가며 맞힌다. countState 는 그 상태 중첩 수만큼 (메이든 MP). */
       const n = item.countState ? (caster.state[item.countState]?.stacks || 0) : Math.round(atSkill(item.count, skills, skillKey));
@@ -510,6 +591,8 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
     }
     if (item.kind === 'damage') newAttack();
     for (const t of targets) {
+      /* tgtElement: 그 코드인 대상에게만 (헬름 : 아쿠아마린 '대상이 전격 코드라면') */
+      if (item.tgtElement && t.d.element !== item.tgtElement) continue;
       const enemy = foe && foe.slots.includes(t);
       if (enemy && HARMFUL.has(item.kind) && t.immuneUntil >= f) continue;
       switch (item.kind) {
@@ -519,26 +602,35 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
           /* perTargetState: 맞는 적에게 쌓인 상태 중첩 수만큼 (아스카 : WILLE 섬멸의 안티 AT 필드) */
           if (item.perTargetState) scale *= t.state[item.perTargetState]?.until >= f ? t.state[item.perTargetState].stacks : 0;
           if (!scale) break;
-          /* 분배 대미지는 맞은 적 수로 나눈다 */
+          /* 분배 대미지는 맞은 적 수로 나눈다. critProb: '크리티컬로 명중했다면' 추가 대미지 - 크리티컬 확률 기댓값을 곱한다 (율리아 마르카토) */
           const share = item.split ? targets.length : 1;
+          if (item.critProb) scale *= critRateOf(caster, f, {});
           strike(caster, t, (value * mult * scale) / 100 / share, f, side, foe, opts, { ...item, ...extraHow, src: keyBase || 'burst' });
+          /* 진단용 opts.hitProcCover: 이번 사격이 대상의 엄폐물에도 맞았다면 '명중 시 대상에게' 추가 대미지가 엄폐물에도 들어간다 */
+          if (opts.hitProcCover && hitProcNow && t.coverHitBy === caster && t.coverHitF === f && t.cover > 0)
+            hitCover(caster, t, (value * mult * scale) / 100 / share, f, side, opts, { ignoreDef: !!item.ignoreDef });
           break;
         }
         case 'undying': t.undyingUntil = Math.max(t.undyingUntil, until); break;
         case 'immune': t.immuneUntil = Math.max(t.immuneUntil, until); break;
         case 'stealth': t.stealthUntil = Math.max(t.stealthUntil, until); break;
-        case 'decoy': t.decoy = Math.max(t.decoy, (maxHpOf(caster, f) * value) / 100); break;
+        case 'decoy': t.decoy = Math.max(t.decoy, (maxHpOf(caster, f) * value) / 100); t.decoyMax = Math.max(t.decoyMax || 0, t.decoy); break;
+        /* 디코이 회복 (라이): 시전자 최대 체력 비례, 디코이 최대 체력을 넘지 않는다 */
+        case 'decoyHeal': if (t.decoy > 0) t.decoy = Math.min(t.decoyMax || Infinity, t.decoy + (maxHpOf(caster, f) * value) / 100); break;
         case 'maxHp': {
           /* 최대 체력이 늘면 늘어난 만큼 현재 체력도 는다. */
           const before = maxHpOf(t, f);
           pushBuff(t, 'maxHp', value, until, key && `${caster.rid}:${key}`, atSkill(item.stack, skills, skillKey));
-          t.hp += Math.max(0, maxHpOf(t, f) - before);
+          if (!item.only) t.hp += Math.max(0, maxHpOf(t, f) - before);
           break;
         }
         case 'maxHpCaster': {
           const before = maxHpOf(t, f);
           pushBuff(t, 'maxHpFlat', (caster.stats.hp * value) / 100, until, key && `${caster.rid}:${key}`, 1);
-          t.hp += Math.max(0, maxHpOf(t, f) - before);
+          /* perState: 받는 쪽 상태 중첩 수만큼 (솔린 : 프로스트 티켓 티켓 수) */
+          if (item.perState) (t.buffs.find(x => key && x.key === `${caster.rid}:${key}`) || t.buffs.at(-1)).perState = item.perState;
+          if (!item.only) t.hp += Math.max(0, maxHpOf(t, f) - before);
+          t.hp = Math.min(t.hp, maxHpOf(t, f));
           break;
         }
         case 'atkFromHp':
@@ -562,11 +654,14 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
           break;
         }
         case 'coverRevive': if (t.cover <= 0) t.cover = (t.coverMax * value) / 100; break;
-        case 'coverHeal': if (t.cover > 0) t.cover = Math.min(t.coverMax, t.cover + (t.coverMax * value) / 100); break;
+        /* coverHealedAt: '엄폐물 체력 회복 시' 트리거 (티아 S1) */
+        case 'coverHeal': if (t.cover > 0) { t.cover = Math.min(t.coverMax, t.cover + (t.coverMax * value) / 100); t.coverHealedAt = f; } break;
+        case 'coverHealCaster': if (t.cover > 0) { t.cover = Math.min(t.coverMax, t.cover + (maxHpOf(caster, f) * value) / 100); t.coverHealedAt = f; } break;
         case 'coverHot': t.hots.push({ cover: (t.coverMax * value) / 100, next: f + DOT_INTERVAL, until }); break;
         case 'coverHotCaster': t.hots.push({ cover: (maxHpOf(caster, f) * value) / 100, next: f + DOT_INTERVAL, until }); break;
         case 'warmDown': pushBuff(t, 'warmUp', -value, until, key && `${caster.rid}:${key}`); break;
         case 'chargeDown': {
+          if (t.chargeDownImmuneUntil >= f) break;
           pushBuff(t, 'chargeSpd', -value, until, key && `${caster.rid}:${key}`);
           if (item.shots) t.buffs[t.buffs.length - 1].shotsLeft = Math.round(atSkill(item.shots, skills, skillKey));
           break;
@@ -580,12 +675,44 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
         case 'state': {
           /* 이름 붙은 상태와 중첩 (화력 게이지, 머슬 업 등). set 이면 값을 정하고 아니면 add 만큼 더한다. */
           const st = t.state[item.name] || { stacks: 0, until: -1 };
-          st.stacks = item.set != null ? item.set : Math.max(0, Math.min(item.max ?? Infinity, st.stacks + (item.add ?? 1)));
+          st.stacks = item.set != null ? item.set : Math.max(Math.min(item.min ?? 0, st.stacks), Math.min(item.max ?? Infinity, st.stacks + (item.add ?? 1)));
           st.until = item.dur ? until : Infinity;
           t.state[item.name] = st;
           break;
         }
         case 'stateClear': delete t.state[item.name]; break;
+        /* mark: 적에게 표식을 걸고 그 뒤 아군 전체가 맞힌 횟수를 센다 (일레그 : 붐 앤 쇼크 빙의). markDone 이 need 회에 터진다. */
+        case 'mark': (t.marks ||= {})[item.name] = { by: caster, base: t.hitCount, need: atSkill(item.need, skills, skillKey), until }; break;
+        /* 탄환 N% 제거 - 남은 탄을 비워 다음 사격 뒤 재장전한다 */
+        case 'stealthClear': t.stealthUntil = f - 1; break;
+        case 'shieldClear': t.shield = 0; break;
+        /* 방금 사격이 그 적에게 준 대미지의 N% 고정 대미지 (에밀리아 S2) */
+        case 'echoDmg':
+          if (caster.lastShot?.t === t && caster.lastShot.f === f && t.alive) {
+            const d = caster.lastShot.dmg * value / 100;
+            takeDamage(t, d, f, foe);
+            caster.dealt += d;
+            t.lastHit = { rid: caster.rid, src: 'skill', f };
+          }
+          break;
+        case 'stigma': caster.stigma = { t, until, sum: 0, cap: value }; t.stigmaRef = caster.stigma; break;
+        /* 무기 변경을 버스트가 아닌 다른 시점에 시작 (드레이크 : 그레이트 빌런 '풀 버스트 타임 시작 시 사용 무기 변경') */
+        case 'modeStart': startMode(t, f); if (item.dur) t.modeUntil = until; break;
+        /* 스킬 N 강제 사용: 그 스킬의 액티브 발동을 지금 한 번 (율리아 애장품 '전투 시작 시 스킬 1 강제 사용') */
+        case 'castSkill':
+          for (const q of t.procs) if (q.active && q.skill === item.skill) fireProc(t, q, side, foe, f, opts);
+          break;
+        /* 누적 폭발 스킬: 시전자당 하나 (트로니 'T.Rony 봄버 상태의 적이 없다면') */
+        case 'accumBomb':
+          if (caster.bomb?.t.alive && caster.bomb.until >= f) break;
+          caster.bomb = { t, until, ratio: value, cap: atSkill(item.cap, skills, skillKey), sum: 0 };
+          break;
+        /* 이름 붙은 상태 유지 시간 N초 ▲ (프리카 앵콜 '퍼포먼스 유지시간 N초 ▲') */
+        case 'stateExtend': if (t.state[item.name]?.until >= f && Number.isFinite(t.state[item.name].until)) t.state[item.name].until += Math.round(value * FPS); break;
+        /* 보호막 체력 회복 (킬로): 시전자 최대 체력 비례로 지금 보호막을 채운다 */
+        case 'shieldHeal': if (t.shield > 0 && t.shieldUntil >= f) t.shield += maxHpOf(caster, f) * value / 100; break;
+        case 'ifak': t.ifak = { sum: 0, cap: effectiveAtk(caster, f) * value / 100 * (1 + buffSum(caster, 'ifakUp', f) / 100), until }; break;
+        case 'ammoRemove': if (t.st && Number.isFinite(magazineOf(t, f))) t.st.ammo = Math.max(0, t.st.ammo - Math.round(magazineOf(t, f) * value / 100)); break;
         case 'shieldLock': t.shieldLockUntil = Math.max(t.shieldLockUntil ?? -1, until); break;
         case 'tagClear': t.buffs = t.buffs.filter(b => b.tag !== item.name); break;
         case 'chainStack':
@@ -618,7 +745,34 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
           t.st.ammo = Math.max(0, Math.min(max, t.st.ammo + (item.kind === 'ammoAdd' ? Math.round(value) : Math.round(max * value / 100))));
           break;
         }
-        case 'accuracy': break;
+        /* 명중률 증감은 아레나에서 맞는 탄 수를 바꾸지 않는다(모든 탄 명중). '명중률 증가 상태라면' 조건용으로만 남긴다. */
+        case 'accuracyDown': pushBuff(t, 'accuracy', -value, until, key && `${caster.rid}:${key}`, atSkill(item.stack, skills, skillKey)); break;
+        case 'healGivenDown': pushBuff(t, 'healGiven', -value, until, key && `${caster.rid}:${key}`); break;
+        case 'healDown': pushBuff(t, 'healUp', -value, until, key && `${caster.rid}:${key}`); break;
+        case 'healShare': t.healShareUntil = Math.max(t.healShareUntil ?? -1, until); break;
+        case 'shareCover': t.shareCoverUntil = Math.max(t.shareCoverUntil ?? -1, until); break;
+        case 'chargeDownImmune': t.chargeDownImmuneUntil = Math.max(t.chargeDownImmuneUntil ?? -1, until); break;
+        /* 버스트 게이지 충전 속도 ▲: 충전 1회마다 시전자 기본 충전량의 N% 를 더한다 (아니스 : 스타 aura 와 같은 기준) */
+        case 'gaugeSpd': pushBuff(t, 'gaugeFlat', caster.d.rate * value / 100, until, key && `${caster.rid}:${key}`); break;
+        case 'burstCdDown': case 'burstCdUp':
+          if (t.burstReadyAt != null) t.burstReadyAt += (item.kind === 'burstCdUp' ? 1 : -1) * Math.round(value * FPS);
+          break;
+        case 'stackDown':
+          /* 중첩 가능 해로운 효과 중첩량 N개 ▼ */
+          for (const b of t.buffs) {
+            if (b.max > 1 && b.until >= f && (b.base < 0 || b.kind === 'vuln')) { b.stacks = Math.max(1, b.stacks - Math.round(value)); b.value = b.base * b.stacks; }
+          }
+          break;
+        case 'cleanse': {
+          /* 해로운 효과 해제 N개: 최근에 걸린 해로운 버프부터 지운다 */
+          let left = Math.round(value || 1);
+          for (let k = t.buffs.length - 1; k >= 0 && left > 0; k--) {
+            const b = t.buffs[k];
+            if (b.until >= f && (b.value < 0 || b.kind === 'vuln')) { t.buffs.splice(k, 1); left -= 1; }
+          }
+          if (left > 0 && t.stunUntil >= f) t.stunUntil = f - 1;
+          break;
+        }
         case 'chargeFix': case 'warmUp': case 'pelletFix':
           pushBuff(t, item.kind, value, until, key && `${caster.rid}:${key}`);
           if (item.shots) { const b = t.buffs.find(x => x.key === `${caster.rid}:${key}`) || t.buffs[t.buffs.length - 1]; b.shotsLeft = Math.round(atSkill(item.shots, skills, skillKey)); }
@@ -634,9 +788,9 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
             if (b.max > 1 && b.until >= f && b.base > 0) { b.stacks = Math.min(b.max, b.stacks + Math.round(value)); b.value = b.base * b.stacks; }
           }
           break;
-        case 'reduceFrom':
+        case 'reduceFrom': case 'beatsAlso':
           /* '{코드} 코드 적으로부터 받는 대미지 N% ▼' */
-          t.buffs.push({ kind: 'reduceFrom', element: item.element, value, until });
+          t.buffs.push({ kind: item.kind, element: item.element, value, until });
           break;
         case 'coverMaxCaster': {
           /* 시전자 최대 체력 비례 엄폐물 최대 체력 ▲ (베이) */
@@ -660,15 +814,28 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
           t.newStream?.(f + 1);
           side.events.push({ f, pos: t.pos, kind: 'revive' });
           break;
-        case 'dot':
-          t.dots.push({ att: caster, side, foe, pct: value / 100, next: f + DOT_INTERVAL, until });
+        case 'dot': {
+          /* perTargetState: 대상의 그 상태 중첩 수를 곱한다 (마스트 폭풍 = 해풍 중첩 복사). plain: 지속 대미지가 아닌 1초 간격 대미지 */
+          const k = item.perTargetState ? (t.state[item.perTargetState]?.until >= f ? t.state[item.perTargetState].stacks : 0) : 1;
+          if (k > 0) t.dots.push({ att: caster, side, foe, pct: value * k / 100, next: f + DOT_INTERVAL, until, plain: !!item.plain });
           break;
-        case 'heal': restore(t, (maxHpOf(caster, f) * value) / 100 * healGiven(caster), f); break;
+        }
+        case 'heal': t.healedBy = caster; restore(t, (maxHpOf(caster, f) * value) / 100 * healGiven(caster, f), f); break;
+        /* 최대 체력이 가장 높은 아군 1기의 최대 체력 복제 N% (신 S1) */
+        case 'maxHpCopy': {
+          const top = Math.max(...side.slots.filter(x => x?.alive).map(x => maxHpOf(x, f)));
+          const before = maxHpOf(t, f);
+          pushBuff(t, 'maxHpFlat', top * value / 100, until, key && `${caster.rid}:${key}`, 1);
+          t.hp += Math.max(0, maxHpOf(t, f) - before);
+          break;
+        }
         case 'hot':
-          t.hots.push({ amount: (caster.stats.hp * value) / 100 * healGiven(caster), next: f + DOT_INTERVAL, until });
+          t.hots.push({ amount: (caster.stats.hp * value) / 100 * healGiven(caster, f), next: f + DOT_INTERVAL, until, by: caster });
           break;
         case 'shield':
-          t.shield = Math.max(t.shield, (caster.stats.hp * value) / 100);
+          /* shieldUp: 다음 보호막 체력 ▲ (델타 : 닌자 시프 버스트) */
+          t.shield = Math.max(t.shield, (caster.stats.hp * value) / 100 * (1 + buffSum(t, 'shieldUp', f) / 100));
+          t.buffs = t.buffs.filter(b => b.kind !== 'shieldUp');   // '다음 보호막' 은 한 번 쓰면 끝난다
           t.shieldUntil = Math.max(t.shieldUntil, until);
           t.shieldedAt = f;
           break;
@@ -694,10 +861,16 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
             caster.tauntFrom = f;
           }
           break;
+        /* 공격력이 가장 높은 아군 1기의 공격력 복제 N% (길티 '빌려 갈게에….') */
+        case 'atkCopy': {
+          const top = Math.max(...side.slots.filter(x => x?.alive && x !== t).map(x => effectiveAtk(x, f)), 0);
+          pushBuff(t, 'atkFlat', top * value / 100, until, key && `${caster.rid}:${key}`, atSkill(item.stack, skills, skillKey) || 1);
+          break;
+        }
         case 'atkCaster': {
           /* 시전자 기준 공격력 - 시전자의 기본 공격력 기준 (공증 옵션·버프 제외). 중첩 상태 수만큼 곱할 수 있다 (perState) */
           const scale = item.perState ? (caster.state[item.perState]?.stacks || 0) : 1;
-          pushBuff(t, 'atkFlat', (caster.stats.atkBase ?? caster.stats.atk) * value * scale / 100, until, key && `${caster.rid}:${key}`, 1);
+          pushBuff(t, 'atkFlat', (caster.stats.atkBase ?? caster.stats.atk) * value * scale / 100, until, key && `${caster.rid}:${key}`, atSkill(item.stack, skills, skillKey) || 1);
           break;
         }
         default:
@@ -720,11 +893,11 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
 }
 
 function blockTargets(block, caster, side, foe, shotTargets, f = 0) {
-  if (block.to === 'deadHighestAtk') return allyTargets(block, caster, side.slots, f);
+  if (block.to === 'deadHighestAtk' || block.to === 'deadAll') return allyTargets(block, caster, side.slots, f);
   if (ALLY_TO.has(block.to)) return allyTargets(block, caster, side.slots.filter(x => x?.alive), f);
   const picked = pickEnemies(block, caster, side, foe, shotTargets, f);
   /* 대상을 고르는 스킬(공격력이 가장 높은 적 등)도 도발을 따라 도발한 니케를 맨 앞에 둔다. 무작위·적 전체·명중 대상은 그대로다. */
-  if (['enemyHighestAtk', 'enemyHighestHp', 'enemyLowestHp', 'enemyN'].includes(block.to) && !block.random) {
+  if (['enemyHighestAtk', 'enemyHighestHp', 'enemyHighestCurHp', 'enemyLowestHp', 'enemyN'].includes(block.to) && !block.random) {
     const taunter = tauntTarget(caster, foe, f);
     if (taunter && !picked.includes(taunter)) return [taunter, ...picked].slice(0, Math.max(1, picked.length));
     if (taunter) return [taunter, ...picked.filter(x => x !== taunter)];
@@ -738,12 +911,20 @@ function pickEnemies(block, caster, side, foe, shotTargets, f) {
   switch (block.to) {
     case 'enemyAll': return alive;
     case 'hit': return block.primary ? (shotTargets || alive).slice(0, 1) : (shotTargets || alive);
+    /* hitNear: 명중 대상과 양옆 적 (일레그 '대상과 주변의 적 2기에게') */
+    case 'hitNear': {
+      const p0 = (shotTargets || alive)[0];
+      return p0 ? alive.filter(x => Math.abs(x.pos - p0.pos) <= 1).sort((a, b) => (a === p0 ? -1 : b === p0 ? 1 : a.pos - b.pos)) : [];
+    }
     case 'enemyHighestAtk': return [...alive].sort((a, b) => effectiveAtk(b, f) - effectiveAtk(a, f) || a.pos - b.pos).slice(0, n);
     case 'enemyHighestHp': return [...alive].sort((a, b) => maxHpOf(b, f) - maxHpOf(a, f) || a.pos - b.pos).slice(0, n);
     case 'enemyLowestHp': return [...alive].sort((a, b) => a.hp - b.hp || a.pos - b.pos).slice(0, n);
+    case 'enemyHighestCurHp': return [...alive].sort((a, b) => b.hp - a.hp || a.pos - b.pos).slice(0, n);
     case 'enemyLowestDef': return [...alive].sort((a, b) => a.stats.def - b.stats.def || a.pos - b.pos).slice(0, n);
+    case 'enemyHighestDef': return [...alive].sort((a, b) => b.stats.def - a.stats.def || a.pos - b.pos).slice(0, n);
     default: {
-      const count = Math.max(1, Math.round(atSkill(block.n, caster.cfg.skills, block.skill)));
+      /* extraTargets: 적용 대상 수 ▲ 버프 (레이 '섬멸 태세 추가 효과 적용 대상 1 ▲') */
+      const count = Math.max(1, Math.round(atSkill(block.n, caster.cfg.skills, block.skill)) + (block.extraTargets ? Math.round(buffSum(caster, block.extraTargets, f)) : 0));
       /* '무작위 적 N기' - 시드 난수로 뽑는다 (같은 시드면 같은 결과, 채점 표본마다 시드가 다르다) */
       if (block.random && side.rand) {
         const pool = [...alive];
@@ -762,7 +943,7 @@ function pickEnemies(block, caster, side, foe, shotTargets, f) {
 }
 
 /* 발동 조건 (build_arena.py 의 cond / 효과별 when).
-   selfHpBelow / selfHpAbove (%), fb (풀 버스트 타임 중), noFb, state: [이름, 최소 중첩], notState: 이름.
+   selfHpBelow / selfHpAbove (%), fb (풀 버스트 타임 중), noFb, state: [이름, 최소 중첩], stateBelow: [이름, 미만], notState: 이름, buff: 종류.
    alive (시전자 생존), enemiesAtMost / enemiesAtLeast (살아 있는 적 수). */
 function condOk(sl, c, f, side) {
   if (!c) return true;
@@ -779,8 +960,18 @@ function condOk(sl, c, f, side) {
   if (c.shield && !(sl.shieldUntil >= f && sl.shield > 0)) return false;
   if (c.noShield && sl.shieldUntil >= f && sl.shield > 0) return false;
   if (c.noBurstWithin != null && sl.castAt != null && f - sl.castAt <= c.noBurstWithin) return false;
+  /* otherCls: 자신을 제외한 그 클래스 아군이 있는지 (델타 : 닌자 시프 '방어형 아군이 없다면') */
+  if (c.otherCls != null && side.slots.some(x => x && x !== sl && x.d.cls === c.otherCls) !== !!c.otherClsHas) return false;
+  /* taunting: 주목(적 전체 도발) 상태 */
+  if (c.taunting && !(sl.tauntUntil >= f)) return false;
+  /* healedByOther: 방금 받은 회복이 자신이 쓴 것이 아니다 (백학 '자신이 사용한 회복 효과가 아니라면') */
+  if (c.healedByOther && sl.healedFrom === sl) return false;
   if (c.squadMate && !side.slots.some(x => x && x !== sl && x.d.squad && x.d.squad === sl.d.squad)) return false;
   if (c.decoy && !(sl.decoy > 0)) return false;
+  if (c.undying && !(sl.undyingUntil >= f)) return false;
+  if (c.coverAlive && !(sl.cover > 0)) return false;
+  /* noCoverBroken: 엄폐물이 파괴된 아군이 없을 때 (릴리 버스트) */
+  if (c.noCoverBroken && side.slots.some(x => x?.alive && x.cover <= 0)) return false;
   if (c.coverBroken && !(sl.cover <= 0)) return false;
   if (c.teamHas && !side.slots.some(x => x?.alive && x.rid === c.teamHas)) return false;
   if (c.teamLacks && side.slots.some(x => x?.alive && x.rid === c.teamLacks)) return false;
@@ -798,12 +989,27 @@ function condOk(sl, c, f, side) {
     const st = sl.state[c.state[0]];
     if (!st || st.until < f || st.stacks < (c.state[1] ?? 1)) return false;
   }
+  if (c.stateBelow) {
+    const st = sl.state[c.stateBelow[0]];
+    if ((st && st.until >= f ? st.stacks : 0) >= c.stateBelow[1]) return false;
+  }
+  /* buff: 그 종류 버프가 걸려 있는지 (모더니아 '명중률 증가 상태라면') */
+  if (c.buff && !(buffSum(sl, c.buff, f) > 0)) return false;
+  if (c.noBuff && buffSum(sl, c.noBuff, f) > 0) return false;
+  /* states: 여러 상태를 모두 가져야 한다 [[이름, 최소 중첩], ...] */
+  if (c.states && !c.states.every(([n, k]) => sl.state[n]?.until >= f && sl.state[n].stacks >= (k ?? 1))) return false;
   if (c.notState) {
     const st = sl.state[c.notState];
     if (st && st.until >= f && st.stacks > 0) return false;
   }
+  /* 전투불능 아군 수 (라푼젤 : 생츄어리 '전투 불능 아군 수량 별 효과') */
+  const down = side.slots.filter(x => x && !x.alive).length;
+  if (c.deadAtLeast != null && down < c.deadAtLeast) return false;
+  if (c.deadAtMost != null && down > c.deadAtMost) return false;
   const foes = side.foe?.slots.filter(x => x?.alive).length;
   if (c.enemiesAtMost != null && foes > c.enemiesAtMost) return false;
+  /* enemyElement: 그 코드 적이 있다면 (퀸(마코토) '풍압 코드 적이 있다면') */
+  if (c.enemyElement && !side.foe?.slots.some(x => x?.alive && x.d.element === c.enemyElement)) return false;
   if (c.enemiesAtLeast != null && foes < c.enemiesAtLeast) return false;
   return true;
 }
@@ -818,11 +1024,15 @@ function fireProc(sl, p, side, foe, f, opts, shotTargets) {
   if (p.targetIf) {
     const ti = p.targetIf;
     targets = targets.filter(t => (!ti.stunned || t.stunUntil >= f) && (!ti.chained || t.chainStack > 0)
-      && (!ti.state || (t.state[ti.state]?.until >= f && t.state[ti.state].stacks > 0))
+      && (!ti.state || (t.state[ti.state]?.until >= f && t.state[ti.state].stacks > 0)) && (!ti.element || t.d.element === ti.element)
       && (!ti.notState || !(t.state[ti.notState]?.until >= f && t.state[ti.notState].stacks > 0)));
     if (!targets.length) return;
   }
   if (p.hitIf && !(shotTargets || []).some(t => t.state[p.hitIf]?.until >= f && t.state[p.hitIf].stacks > 0)) return;
+  /* hitIfN: 맞힌 적이 그 상태를 N중첩 이상 가졌을 때 (프림 '대상이 잠 옴 최대 중첩 상태라면 자신에게') */
+  if (p.hitIfN && !(shotTargets || []).some(t => t.state[p.hitIfN[0]]?.until >= f && t.state[p.hitIfN[0]].stacks >= p.hitIfN[1])) return;
+  /* hitElement: 맞힌 적이 그 코드일 때만 (이브 '대상이 전격 코드라면 자신에게') */
+  if (p.hitElement && !(shotTargets || []).some(t => t.d.element === p.hitElement)) return;
   /* '체력 N% 이하라면 대상에게' - 조건에 맞는 대상만 */
   if (p.targetHpBelow) {
     const thr = atSkill(p.targetHpBelow, sl.cfg.skills, p.skill);
@@ -832,7 +1042,9 @@ function fireProc(sl, p, side, foe, f, opts, shotTargets) {
   if (!targets.length && p.needTarget) return;
   p.fired += 1;
   if (p.cool) p.coolUntil = f + Math.round(atSkill(p.cool, sl.cfg.skills, p.skill) * FPS) - 1;
-  applyItems(sl, targets, p.items, f, side, foe, opts, p.skill, `p${p.id}`, p.to === 'enemyN');
+  buffOwner = p.cond?.aliveOnly ? sl : null;
+  hitProcNow = p.to === 'hit';
+  try { applyItems(sl, targets, p.items, f, side, foe, opts, p.skill, `p${p.id}`, p.to === 'enemyN'); } finally { buffOwner = null; hitProcNow = false; }
   logSkill(side, sl, f, p.skill, `p${p.id}`, p.items);
   /* 액티브 스킬(재사용 시간마다 자동 발동)이 터지면 '스킬 N 발동 시' 를 부른다 */
   if (p.active) {
@@ -842,10 +1054,19 @@ function fireProc(sl, p, side, foe, f, opts, shotTargets) {
 
 const isHidden = (t, f) => t.hidden[f] === 1 || t.stunUntil >= f;
 
-function hitCover(sl, t, pct, f, side, opts) {
-  const base = Math.max(1, effectiveAtk(sl, f) - t.coverDef);
-  const dmg = base * pct * dealMultiplier(sl, t, f, side, opts, { cover: true });
+function hitCover(sl, t, pct, f, side, opts, how = {}) {
+  /* coverDef 버프: 엄폐물 방어력 N% ▲ (솔져 O.W. S2) */
+  const base = Math.max(1, effectiveAtk(sl, f) - (how.ignoreDef ? 0 : t.coverDef * (1 + buffSum(t, 'coverDef', f) / 100)));
+  t.coverHitBy = sl; t.coverHitF = f;
+  const dmg = base * pct * dealMultiplier(sl, t, f, side, opts, { cover: true, ignoreDef: !!how.ignoreDef });
   t.cover = Math.max(0, t.cover - dmg);
+  opts.onCover?.({ f, att: sl, tgt: t, dmg });
+  /* '엄폐물 피격 시' (슈가 S1) - chance 는 기댓값으로 쌓는다 */
+  for (const p of t.procs) {
+    if (p.on !== 'coverHit') continue;
+    if (p.chance) { p.seen += atSkill(p.chance, t.cfg.skills, p.skill) / 100; if (p.seen < 1) continue; p.seen -= 1; }
+    fireProc(t, p, side.foe || {}, side, f, opts, [sl]);
+  }
   /* 영상 기록과 맞추면 엄폐물에 막힌 평타도 그 니케의 대미지 기록에는 들어간다. */
   if (opts.coverCounts ?? true) sl.dealt += dmg;
 }
@@ -858,7 +1079,15 @@ function coverTakes(sl, t, pct, f, side, opts) {
     hitCover(sl, t, pct, f, side, opts);
     return false;
   }
-  if (!isHidden(t, f)) return false;
+  if (!isHidden(t, f)) {
+    /* 진단용 opts.exposedCover = {q, block}: 숨지 않은 대상에게 쏜 일반 탄의 q 몫이 엄폐물에도 맞는다 (block: 그만큼 몸 대미지에서 뺀다) */
+    /* 진단용 opts.pierceCover: 관통탄은 숨지 않은 대상 앞 엄폐물도 같은 대미지로 맞힌다 */
+    if (opts.pierceCover && (sl.d.pierce || buffSum(sl, 'pierce', f) > 0)) { hitCover(sl, t, pct, f, side, opts); return false; }
+    const ex = opts.exposedCover;
+    if (!ex?.q) return false;
+    hitCover(sl, t, pct * ex.q, f, side, opts);
+    return ex.block ? 1 - ex.q : false;
+  }
   hitCover(sl, t, pct, f, side, opts);
   /* 관통 특화 (무기 자체 또는 스킬 버프) */
   return !(sl.d.pierce || buffSum(sl, 'pierce', f) > 0);
@@ -890,9 +1119,10 @@ function fireShot(sl, e, side, foe, f, opts) {
     }
     t.hitCount += count;
     t.hitNow = (t.hitNow || 0) + count;
-    if (coverTakes(sl, t, pct, f, side, opts)) return;
+    const ct = coverTakes(sl, t, pct, f, side, opts);
+    if (ct === true) return;
     /* 일반 공격을 방어력 무시 대미지로 적용 (은화 : 택티컬 업 카모플라쥬) */
-    strike(sl, t, pct, f, side, foe, opts, { normal: true, src: 'shot', ignoreDef: buffSum(sl, 'ignoreDefNormal', f) > 0 });
+    strike(sl, t, typeof ct === 'number' ? pct * ct : pct, f, side, foe, opts, { normal: true, src: 'shot', ignoreDef: buffSum(sl, 'ignoreDefNormal', f) > 0 });
   });
   attackId = null;
   sl.shots += 1;
@@ -996,14 +1226,14 @@ function runTicks(side, f, opts) {
       if (hot.next <= f && f <= hot.until) {
         hot.next += DOT_INTERVAL;
         if (hot.cover != null) {
-          if (t.cover > 0) t.cover = Math.min(t.coverMax, t.cover + hot.cover);
-        } else restore(t, hot.amount, f);
+          if (t.cover > 0) { t.cover = Math.min(t.coverMax, t.cover + hot.cover); t.coverHealedAt = f; }
+        } else { t.healedBy = hot.by ?? null; restore(t, hot.amount, f); }
       }
     }
     for (const dot of t.dots) {
       if (dot.next <= f && f <= dot.until) {
         dot.next += DOT_INTERVAL;
-        strike(dot.att, t, dot.pct, f, dot.side, dot.foe, opts, { dot: true, src: 'dot' });
+        strike(dot.att, t, dot.pct, f, dot.side, dot.foe, opts, dot.plain ? { src: 'dot' } : { dot: true, src: 'dot' });
       }
     }
   }
@@ -1011,6 +1241,19 @@ function runTicks(side, f, opts) {
 
 function runTimers(side, foe, f, opts) {
   if (side.full != null && f === side.full + 1) fireStage(side, foe, 1, f, opts);
+  runTimerSlots(side, foe, f, opts);
+  /* 미뤄 둔 B3 버스트 추가 대미지 - 풀 버스트 시작 시 버프(fbStart)가 걸린 뒤 */
+  if (side.pendingBonus?.length && side.fullBurst === f) {
+    for (const { caster, block, how } of side.pendingBonus) {
+      if (!caster.alive) continue;
+      const targets = blockTargets({ ...block, skill: 'burst' }, caster, side, foe, null, f);
+      applyItems(caster, targets, block.items, f, side, foe, opts, block.skill || 'burst', null, false, how);
+    }
+    side.pendingBonus = [];
+  }
+}
+
+function runTimerSlots(side, foe, f, opts) {
   for (const sl of side.slots) {
     /* 어시스터 큐브: 체력 20% 이하가 되면 최대 체력 ▲ 20초, 늘어난 만큼 현재 체력도 는다 (전투 중 1회로 가정) */
     if (sl?.alive && sl.cfg.cubeLowHp && !sl.lowHpCube && sl.hp / maxHpOf(sl, f) <= 0.2) {
@@ -1022,6 +1265,21 @@ function runTimers(side, foe, f, opts) {
     /* 베젤 큐브: 풀 버스트 시작마다 시전자 기준 최대 체력만 ▲ (현재 체력은 그대로), 최대 3중첩 */
     if (sl?.alive && sl.cfg.cubeMaxOnly && side.fullBurst === f)
       pushBuff(sl, 'maxHpFlat', sl.stats.hp * sl.cfg.cubeMaxOnly / 100, Infinity, 'cube:maxOnly', 3);
+    /* 인법 IFAK 만료: 충전량만큼 아군 전체 회복 */
+    if (sl?.alive && sl.ifak && sl.ifak.until <= f) {
+      for (const x of side.slots) if (x?.alive && sl.ifak.sum > 0) restore(x, sl.ifak.sum, f);
+      sl.ifak = null;
+    }
+    /* 낙인 만료 (도로시): 대상이 받은 대미지 누적량(시전자 공격력 x cap% 까지)을 적 전체에 분배 */
+    if (sl?.stigma && sl.stigma.until < f) {
+      const o = sl.stigma;
+      sl.stigma = null;
+      o.t.stigmaRef = null;
+      const amt = Math.min(o.sum, effectiveAtk(sl, f) * o.cap / 100);
+      const live = foe.slots.filter(x => x?.alive && x.invulnUntil < f);
+      for (const x of live) { takeDamage(x, amt / live.length, f, foe); x.lastHit = { rid: sl.rid, src: 'stigma', f }; }
+      if (live.length) sl.dealt += amt;
+    }
     if (!sl?.alive || sl.stunUntil >= f) continue;
     if (sl.d.chain) chainStrike(sl, side, foe, f, opts);
     if (inMode(sl, f) && sl.d.mode.chargeFrames && sl.modeNext != null && f >= sl.modeNext) {
@@ -1029,14 +1287,31 @@ function runTimers(side, foe, f, opts) {
       /* 무기 변경 탄창이 정해져 있으면(은화 : 택티컬 업 1발) 다 쏠 때마다 재장전한다 */
       sl.modeShots = (sl.modeShots || 0) + 1;
       const m = sl.d.mode;
+      /* 유지 시간이 발 수인 무기 변경 (길티 : 마이티 바니 '유지 시간 : 1발', E.H. 사제 탄창 개수) */
+      const shotsMax = m.shots ?? (m.shotsState ? sl.modeShotMax : null);
+      if (shotsMax != null && ++sl.modeShotCount >= shotsMax) sl.modeUntil = f;
       const reload = m.ammo && sl.modeShots % m.ammo === 0 ? Math.max(1, Math.round(sl.d.reload * FPS * (1 - ((sl.cfg.reloadPct || 0) + buffSum(sl, 'reloadSpd', f)) / 100))) : 0;
-      sl.modeNext = f + m.chargeFrames + RECOVERY + reload;
+      sl.modeNext = f + modeCharge(sl) + RECOVERY + reload;
     }
     for (const p of sl.procs) {
       if (p.on === 'start' && f === 0) fireProc(sl, p, side, foe, f, opts);
       else if (p.on === 'fbStart' && side.fullBurst === f) fireProc(sl, p, side, foe, f, opts);
       else if (p.on === 'fbEnd' && side.fullBurst != null && side.fbUntil === f) fireProc(sl, p, side, foe, f, opts);
       else if (p.on === 'reloadDone' && sl.reloadAt === f) fireProc(sl, p, side, foe, f, opts);
+      else if (p.on === 'shieldEnd') {
+        /* 보호막이 깨지거나 끝나는 순간 (레이블 '망상 상태 종료 시') */
+        const has = sl.shield > 0 && sl.shieldUntil >= f;
+        if (p.had && !has) fireProc(sl, p, side, foe, f, opts);
+        p.had = has;
+      }
+      else if (p.on === 'markDone') {
+        for (const t of foe.slots) {
+          const mk = t?.marks?.[p.mark];
+          if (!mk || mk.by !== sl) continue;
+          if (!t.alive || mk.until < f) { delete t.marks[p.mark]; continue; }
+          if (t.hitCount - mk.base >= mk.need) { delete t.marks[p.mark]; fireProc(sl, p, side, foe, f, opts, [t]); }
+        }
+      }
       /* 버스트 사용 N초 뒤 (아스카 : WILLE 섬멸 태세 종료 시 섬멸) */
       else if (p.on === 'burstDelay' && sl.castAt != null && f === sl.castAt + Math.round(atSkill(p.delay, sl.cfg.skills, p.skill) * FPS)) fireProc(sl, p, side, foe, f, opts);
       else if (p.on === 'hpBelow') {
@@ -1045,12 +1320,26 @@ function runTimers(side, foe, f, opts) {
         const pool = p.watch === 'self' ? [sl]
           : allyTargets({ to: p.watch === 'neighbors' ? 'neighbors' : 'allyFilter', filter: p.watchFilter, excludeSelf: p.watchExcludeSelf },
             sl, side.slots.filter(x => x?.alive), f);
-        const hit = pool.find(t => t.alive && t.hp / maxHpOf(t, f) * 100 <= thr && !(p.onceEach && t.state[`hp:${sl.rid}:${p.id}`]));
+        /* edge: '체력 N% 이하 도달 시' - 기준 위에 있던 아군이 기준에 닿는 순간만 (100% 는 가득 찬 상태에서 깎이는 순간) */
+        const above = t => (thr >= 100 ? t.hp >= maxHpOf(t, f) - 1e-6 : t.hp / maxHpOf(t, f) * 100 > thr);
+        p.armed ??= {};
+        const hit = p.edge
+          ? pool.find(t => t.alive && p.armed[t.pos] && !above(t))
+          : pool.find(t => t.alive && t.hp / maxHpOf(t, f) * 100 <= thr && !(p.onceEach && t.state[`hp:${sl.rid}:${p.id}`]));
+        if (p.edge) for (const t of pool) p.armed[t.pos] = above(t);
         if (hit) {
           const before = p.fired;
           fireProc(sl, p, side, foe, f, opts, [hit]);
           if (p.fired > before && p.onceEach) hit.state[`hp:${sl.rid}:${p.id}`] = { stacks: 1, until: Infinity };
         }
+      }
+      else if (p.on === 'lethal' && p.pending) {
+        p.pending = false;
+        fireProc(sl, p, side, foe, f, opts);
+      }
+      else if (p.on === 'coverHealed' && sl.coverHealedAt != null && sl.coverHealedAt > (p.lastAt ?? -1)) {
+        p.lastAt = sl.coverHealedAt;
+        fireProc(sl, p, side, foe, f, opts);
       }
       else if ((p.on === 'healed' && sl.healedAt != null && sl.healedAt > (p.lastAt ?? -1))
         || (p.on === 'shielded' && sl.shieldedAt != null && sl.shieldedAt > (p.lastAt ?? -1))) {
@@ -1077,16 +1366,40 @@ function runTimers(side, foe, f, opts) {
         p.next = f + (short ? p.afterBurstEvery : p.every);
       } else if (p.on === 'periodic' || p.on === 'periodicFb') {
         if (p.on === 'periodicFb' && side.fbUntil < f) continue;
-        const gap = Math.max(1, Math.round(atSkill(p.every, sl.cfg.skills, p.skill) * FPS));
+        /* activeCdDown: 액티브 스킬 재사용 시간 ▼ (아르카나 마법사 카드) */
+        const cdCut = p.active ? Math.min(90, buffSum(sl, 'activeCdDown', f)) / 100 : 0;
+        const gap = Math.max(1, Math.round(atSkill(p.every, sl.cfg.skills, p.skill) * FPS * (1 - cdCut)));
+        /* activeCdFlat: 재사용 시간 N초 ▼ 버프 동안 남은 대기에서 N초를 뺀다 (도로시 발현 '스킬 2 재사용 시간 18초 ▼') */
+        const cdFlat = p.active ? Math.min(gap - FPS, Math.round(buffSum(sl, 'activeCdFlat', f) * FPS)) : 0;
         /* first0: 전투 시작에 한 번 터지고 그 뒤 주기마다 (엠마 환경 조성). 그 밖(액티브 스킬 포함)은 한 주기 뒤 첫 발동. */
         p.next ??= p.first0 ? f : f + gap;
-        if (f >= p.next) {
-          p.next += gap;
+        if (f >= p.next - Math.max(0, cdFlat)) {
+          p.next = cdFlat > 0 ? f + gap : p.next + gap;
           fireProc(sl, p, side, foe, f, opts);
         }
       }
     }
   }
+}
+
+/* 무기 변경 차지 프레임. chargeState 가 있으면 그 상태 중첩 별 고정값 (맥스웰 : 오디너리 미케닉 과전류 단계별 차지 시간) */
+function modeCharge(sl) {
+  const m = sl.d.mode;
+  if (!m.chargeState) return m.chargeFrames;
+  const k = sl.state[m.chargeState]?.stacks || 0;
+  let fr = m.chargeFrames;
+  for (const [min, v] of m.chargeSteps) if (k >= min) fr = v;
+  return fr;
+}
+
+/* manual: 버스트가 아닌 modeStart 효과로만 시작하는 무기 변경 */
+function startMode(caster, f) {
+  const m = caster.d.mode;
+  caster.modeUntil = f + Math.round(atSkill(m.dur, caster.cfg.skills, m.skill) * FPS);
+  caster.modeNext = m.chargeFrames ? f + modeCharge(caster) : null;
+  caster.modeShotCount = 0;
+  caster.modeShotMax = m.shotsState ? (caster.state[m.shotsState]?.stacks || 0) : null;
+  if (caster.modeShotMax === 0) caster.modeUntil = f - 1;
 }
 
 function applyBurst(caster, side, foe, f, opts, stage) {
@@ -1096,19 +1409,25 @@ function applyBurst(caster, side, foe, f, opts, stage) {
   caster.castAt = f;
   const m = caster.d.mode;
   let modeUntil = null;
-  if (m && (!caster.d.modeStage || caster.d.modeStage === stage)) {
-    caster.modeUntil = f + Math.round(atSkill(m.dur, caster.cfg.skills) * FPS);
-    caster.modeNext = m.chargeFrames ? f + m.chargeFrames : null;
+  if (m && !m.manual && (!caster.d.modeStage || caster.d.modeStage === stage)) {
+    startMode(caster, f);
     modeUntil = caster.modeUntil;
   }
   /* 블록 조건(cond)은 버스트를 쓰는 순간에 본다 - 네온 초화력(화력 게이지 100)처럼 앞 블록이 상태를 바꾸므로 먼저 모두 판정한다. */
   const live = blocks.filter(b => condOk(caster, b.cond && { ...b.cond, skill: 'burst' }, f, side));
+  /* 3버스트 니케의 버스트 '추가 대미지'는 풀 버스트 시작 버프를 받은 뒤 계산한다 (nikke-calc timeline.py _pending_burst_dmg, 유저 확인) */
+  const defer = caster.d.step === 3 && stage === 3;
   for (const block of live) {
-    const targets = blockTargets({ ...block, skill: 'burst' }, caster, side, foe, null, f);
     const n = block.to === 'enemyN' ? Math.round(atSkill(block.n, caster.cfg.skills)) : null;
     const how = { burstAoe: block.to === 'enemyAll', burstSingle: n === 1 || block.to === 'enemyHighestAtk' && n === 1 };
+    const later = defer ? block.items.filter(it => it.kind === 'damage' && it.bonus) : [];
+    if (later.length) (side.pendingBonus ||= []).push({ caster, block: { ...block, items: later }, how });
+    const now = later.length ? block.items.filter(it => !later.includes(it)) : block.items;
+    if (!now.length) continue;
+    const targets = blockTargets({ ...block, skill: 'burst' }, caster, side, foe, null, f);
     /* block.skill: 다른 스킬의 효과를 버스트 단계에 붙인 블록 (레드 후드 S2) - 그 스킬 레벨로 값을 찾는다 */
-    applyItems(caster, targets, block.items, f, side, foe, opts, block.skill || 'burst', null, false, how);
+    buffOwner = block.cond?.aliveOnly ? caster : null;
+    try { applyItems(caster, targets, now, f, side, foe, opts, block.skill || 'burst', null, false, how); } finally { buffOwner = null; }
   }
   const items = live.flatMap(b => b.items || []);
   let dur = 0;
@@ -1121,6 +1440,11 @@ function applyBurst(caster, side, foe, f, opts, stage) {
   for (const p of caster.procs) {
     if (p.on === 'onBurst') fireProc(caster, p, side, foe, f, opts);
   }
+  /* '아군이 버스트 스킬 사용 시' (자신 포함) - 루피 : 윈터 쇼퍼 쇼핑 */
+  for (const sl of side.slots) {
+    if (!sl?.alive) continue;
+    for (const p of sl.procs) if (p.on === 'allyBurst') fireProc(sl, p, side, foe, f, opts);
+  }
 }
 
 function fireStage(side, foe, stage, f, opts) {
@@ -1131,12 +1455,28 @@ function fireStage(side, foe, stage, f, opts) {
 }
 
 function stepBursts(side, foe, f, opts, data) {
+  /* 풀 버스트가 끝나면 게이지를 비우고 다음 순환을 시작한다. 결과의 full·fullBurst 는 첫 순환 값으로 남긴다. */
+  if (side.fullBurst != null && side.full != null && side.fbUntil === f - 1) {
+    side.fullFirst ??= side.full;
+    side.fullBurstFirst ??= side.fullBurst;
+    side.full = null;
+    side.sum = 0;
+    side.cast = [];
+    side.reuseOff = true;   // 레드 후드 재사용 시간 초기화는 전투 중 1회
+  }
   if (side.nextStageAt !== f) return;
   const castPos = new Set(side.cast.map(s => s.pos));
-  const chain = burstChain(data, side.input.team,
-    pos => !side.slots[pos]?.alive && !castPos.has(pos));
+  /* 버스트 재사용 시간이 남은 니케는 이번 순환에서 뺀다 */
+  const cooling = pos => !castPos.has(pos) && side.slots[pos]?.burstReadyAt > f;
+  const gone = pos => !side.slots[pos]?.alive && !castPos.has(pos);
+  const chain = burstChain(data, side.input.team, pos => gone(pos) || cooling(pos), side.reuseOff);
   let next = chain?.[side.cast.length];
   if (!next) {
+    /* 재사용 시간만 기다리면 이어지는 체인은 기다린다 */
+    if (burstChain(data, side.input.team, gone, side.reuseOff)?.[side.cast.length]) {
+      side.nextStageAt = f + 1;
+      return;
+    }
     side.chainBroken = true;
     side.nextStageAt = null;
     return;
@@ -1145,7 +1485,7 @@ function stepBursts(side, foe, f, opts, data) {
   if (side.slots[next.pos].stunUntil >= f) {
     const stunned = pos => !castPos.has(pos) && side.slots[pos]?.stunUntil >= f;
     const alt = burstChain(data, side.input.team,
-      pos => (!side.slots[pos]?.alive && !castPos.has(pos)) || stunned(pos))?.[side.cast.length];
+      pos => gone(pos) || cooling(pos) || stunned(pos), side.reuseOff)?.[side.cast.length];
     if (!alt) {
       side.nextStageAt = f + 1;
       return;
@@ -1153,12 +1493,17 @@ function stepBursts(side, foe, f, opts, data) {
     next = alt;
   }
   const caster = side.slots[next.pos];
+  const stageNow = side.cast.length + 1;
+  caster.burstReadyAt = f + Math.round((caster.d.burstCd ?? 40) * FPS);
+  /* 레드 후드: 1·2단계 버스트가 자기 재사용 시간을 40초 줄여(전투 중 1회) 다음 단계도 쓸 수 있다 */
+  if (caster.d.burstReuse && stageNow <= 2 && !side.reuseOff) caster.burstReadyAt = f;
   side.cast.push({ pos: next.pos });
   side.bursts.push({ f, rid: next.rid, pos: next.pos, stage: side.cast.length });
   applyBurst(caster, side, foe, f, opts, next.step === 0 ? Math.min(side.cast.length, 3) : next.step);
   /* 버스트 N단계 진입 시: 1단계는 게이지가 가득 찬 순간(runTimers), 2단계는 B1 직후.
-     3단계 진입은 풀 버스트 시작과 같아 fbStart 로 읽는다. */
+     3단계는 B2 직후 (파서는 fbStart 로 읽고, 수동 규칙만 stage 3 을 쓴다). */
   if (side.cast.length === 1) fireStage(side, foe, 2, f, opts);
+  if (side.cast.length === 2) fireStage(side, foe, 3, f, opts);
   if (side.cast.length === chain.length) {
     side.fullBurst = f;
     side.fbUntil = f + FULL_BURST_FRAMES + (side.fbBonus || 0);
@@ -1193,7 +1538,7 @@ function runShots(side, foe, f, opts) {
   if (list.length > 1) list.sort((x, y) => x.sl.pos - y.sl.pos || x.e.phase - y.e.phase || x.e.seq - y.e.seq);
   for (const { e, sl } of list) {
     if (!sl.alive || sl.stunUntil >= f) continue;
-    const gain = e.gain + side.aura * e.units;
+    const gain = e.gain + (side.aura + buffSum(sl, 'gaugeFlat', f)) * e.units;
     side.gainNow[sl.pos] += gain;
     side.spentNow += e.bullets || 0;
     if (!e.bullets) continue;
@@ -1204,7 +1549,7 @@ function runShots(side, foe, f, opts) {
 
 /* 맞은 횟수로 차는 반격과, 소비 탄으로 차는 충전. */
 function runReactions(side, f) {
-  const unit = sl => sl.d.rate * (1 + (sl.cfg.gaugePct || 0) / 100) + side.aura;
+  const unit = sl => sl.d.rate * (1 + (sl.cfg.gaugePct || 0) / 100) + side.aura + buffSum(sl, 'gaugeFlat', f);
   for (const sl of side.slots) {
     if (!sl?.alive) continue;
     const c = sl.rule.counter;
@@ -1280,6 +1625,9 @@ function runDeaths(sides, f, mode = 'all', forced = null) {
         sl.hp = 0;
         sl.deathFrame = f;
         side.deaths.push({ f, pos: sl.pos, rid: sl.rid, by: sl.lastHit });
+        /* 생존 한정 효과는 시전자가 쓰러지면 끝난다 (게이지 충전 속도 aura 포함 - 아니스 : 스타 S1) */
+        for (const s2 of sides) for (const t of s2.slots) if (t) t.buffs = t.buffs.filter(b => b.owner !== sl);
+        if (sl.rule.aura) side.aura -= sl.d.rate * lvOf(sl.rule.aura, sl.cfg.skills) / 100;
       }
       if (trigger) {
         sl.downCounted = true;
@@ -1305,6 +1653,8 @@ function runDeaths(sides, f, mode = 'all', forced = null) {
             || (p.on === 'kill' && sl.alive && !mine && d.lastHit?.rid === sl.rid)
             || (p.on === 'allyDeath' && sl.alive && mine && d !== sl) || (p.on === 'selfDeath' && d === sl);
           if (go && p.deadChained && !d.chainStack) continue;
+          /* deadState: 쓰러진 니케가 그 상태였을 때만 (마르차나 : 마린 스터디 '대상이 경계 대상 상태라면') */
+          if (go && p.deadState && !(d.state[p.deadState]?.stacks > 0)) continue;
           if (go) fireProc(sl, p, side, side.foe, f, side.opts || {});
         }
       }
@@ -1387,14 +1737,16 @@ export function simulateBattle(data, a, b, opts = {}, horizon = HORIZON) {
   }
   const out = side => ({
     gauge: side.gauge,
-    full: side.full,
+    full: side.fullFirst ?? side.full,
     bursts: side.bursts,
-    fullBurst: side.fullBurst,
+    fullBurst: side.fullBurstFirst ?? side.fullBurst,
     chainBroken: side.chainBroken,
     deaths: side.deaths,
     cumulative: side.cumulative,
     hpTrace: side.hpTrace,
     dealt: side.slots.map(x => x?.dealt || 0),
+    cover: side.slots.map(x => (x ? { max: x.coverMax, left: x.cover } : null)),
+    absorbed: side.slots.map(x => x?.absorbed || 0),   // 분신·보호막·공용 보호막이 막은 대미지 (진단용)
     dealtTrace: side.dealtTrace,
     events: side.events,
     wiped: side.slots.some(Boolean) && side.slots.every(x => !x || !x.alive),
