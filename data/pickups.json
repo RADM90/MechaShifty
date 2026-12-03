@@ -2392,5 +2392,61 @@
   "class": "Supporter",
   "availability": "standard",
   "tag": null
+ },
+ {
+  "no": 172,
+  "start": "2026-12-03T18:00:00+09:00",
+  "end": "2026-12-24T04:59:59+09:00",
+  "rerun_of": null,
+  "rid": "c522",
+  "name_ko": "브래디 : 산타 슈톨렌",
+  "corporation": "TETRA",
+  "corporation_sub_type": null,
+  "element": "Wind",
+  "class": "Attacker",
+  "availability": "limited",
+  "tag": "christmas"
+ },
+ {
+  "no": 173,
+  "start": "2026-12-03T18:00:00+09:00",
+  "end": "2026-12-24T04:59:59+09:00",
+  "rerun_of": 122,
+  "rid": "c075",
+  "name_ko": "디젤 : 윈터 스위츠",
+  "corporation": "ELYSION",
+  "corporation_sub_type": null,
+  "element": "Fire",
+  "class": "Attacker",
+  "availability": "limited",
+  "tag": "christmas"
+ },
+ {
+  "no": 174,
+  "start": "2026-12-03T18:00:00+09:00",
+  "end": "2026-12-24T04:59:59+09:00",
+  "rerun_of": 125,
+  "rid": "c073",
+  "name_ko": "브리드 : 사일런트 트랙",
+  "corporation": "ELYSION",
+  "corporation_sub_type": null,
+  "element": "Fire",
+  "class": "Supporter",
+  "availability": "limited",
+  "tag": "christmas"
+ },
+ {
+  "no": 175,
+  "start": "2026-12-10T05:00:00+09:00",
+  "end": "2026-12-31T23:59:59+09:00",
+  "rerun_of": null,
+  "rid": "c034",
+  "name_ko": "키리 : 블라인드 루돌프",
+  "corporation": "ELYSION",
+  "corporation_sub_type": null,
+  "element": "Wind",
+  "class": "Attacker",
+  "availability": "limited",
+  "tag": "christmas"
  }
 ]

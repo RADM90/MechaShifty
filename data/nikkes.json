@@ -5177,5 +5177,53 @@
   "attack_type": "Metal",
   "burst": "Step1",
   "release_date": "2026-11-19"
+ },
+ {
+  "rid": "c034",
+  "resource_id": 34,
+  "id": 203401,
+  "name_code": 5190,
+  "name": {
+   "ko": "키리 : 블라인드 루돌프",
+   "en": "Quiry: Blind Rudolph",
+   "ja": "キリ：ブラインドルドルフ"
+  },
+  "aliases": [
+   "클키리"
+  ],
+  "rarity": "SSR",
+  "class": "Attacker",
+  "corporation": "ELYSION",
+  "corporation_sub_type": null,
+  "squad": "ACPU",
+  "element": "Wind",
+  "weapon_type": "MG",
+  "attack_type": "Metal",
+  "burst": "Step3",
+  "release_date": "2026-12-10"
+ },
+ {
+  "rid": "c522",
+  "resource_id": 522,
+  "id": 352201,
+  "name_code": 5189,
+  "name": {
+   "ko": "브래디 : 산타 슈톨렌",
+   "en": "Bready: Santa Stollen",
+   "ja": "ブレッディ：サンタシュトーレン"
+  },
+  "aliases": [
+   "클래디"
+  ],
+  "rarity": "SSR",
+  "class": "Attacker",
+  "corporation": "TETRA",
+  "corporation_sub_type": null,
+  "squad": "CookingOil",
+  "element": "Wind",
+  "weapon_type": "SR",
+  "attack_type": "Metal",
+  "burst": "Step2",
+  "release_date": "2026-12-03"
  }
 ]
