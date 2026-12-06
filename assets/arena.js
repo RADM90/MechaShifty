@@ -257,11 +257,12 @@ function teamOf(mode, who, match) {
 }
 const otherSide = side => (side === 'attack' ? 'defense' : 'attack');
 
-function simulateMatch(mode, match) {
+/* deaths: 'hold' 는 첫 풀 버스트 비교용(체력 0 이어도 풀 버스트까지 버팀), 'all' 은 체력 0 이 되는 순간 쓰러진다 */
+function simulateMatch(mode, match, deaths = 'hold') {
   const r = simulateBattle(data,
     { team: teamOf(mode, 'me', match), side: st.side },
     { team: teamOf(mode, 'foe', match), side: otherSide(st.side) },
-    { damageScale: st.tune.damage / 100 });
+    { damageScale: st.tune.damage / 100, deaths });
   return { me: r.a, foe: r.b };
 }
 
@@ -444,7 +445,7 @@ function summary() {
   table.appendChild(thead);
   const tb = el('tbody');
   for (let i = 0; i < MODES[st.mode]; i++) {
-    const sim = simulateMatch(st.mode, i);
+    const sim = simulateMatch(st.mode, i, 'hold');
     const v = verdict(sim.me, sim.foe);
     const tr = el('tr', 'is-click' + (i === st.match ? ' is-on' : ''));
     tr.onclick = () => { st.match = i; commit(); };
@@ -1132,7 +1133,9 @@ function deathTable(sim) {
 function matchSection() {
   const m = Math.min(st.match, MODES[st.mode] - 1);
   st.match = m;
-  const sim = simulateMatch(st.mode, m);
+  /* 버스트·게이지는 hold 로, 사망 기록은 all 로 구한다 (hold 의 사망 시점은 풀 버스트까지 미룬 값이라 쓰러진 시점이 아니다) */
+  const hold = simulateMatch(st.mode, m, 'hold'), all = simulateMatch(st.mode, m, 'all');
+  const sim = { me: { ...hold.me, deaths: all.me.deaths }, foe: { ...hold.foe, deaths: all.foe.deaths } };
   refs = { sim, gain: {}, hp: {}, cursors: [] };
   const wrap = el('section', 'op-group ar-match');
   wrap.appendChild(el('h3', null, t('ar.matchTitle', m + 1)));

@@ -12,6 +12,8 @@ const NEXT_BURST_DELAY = 32;    // 다음 버스트까지
 export const FULL_BURST_DELAY = 6;   // 3버스트 → 풀 버스트 시작 (새 UI 영상의 단계 카운트다운 실측)
 /* 전투 시작 → 첫 사격. 영상에서 전투 시작 효과 뒤 11f 동안 사격이 없고, 12f 에 총구 섬광·대미지 숫자·탄 수 감소가 함께 뜬다(MG·AR·SMG·SG 첫 탄 11-13f, 82건). */
 export const START_DELAY = 12;
+/* 풀 차지 사격 뒤 엄폐 -> 다음 차지 시작. S03 영상 탄 수 감소 간격 - 차지 시간이 RL 4f(61건). 무기 변경 모드 사격도 같은 값을 쓴다. */
+export const RECOVER = 4;
 
 /* 무기별 실제 공격 간격 (프레임). 표기 연사 속도보다 약간 길다. */
 const AUTO_INTERVAL = { 720: 6, 1440: 4, 90: 42 };
@@ -165,7 +167,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     const cut = chargeCut(sumChargeSpeed(all));
     return Math.max(1, (baseCharge - cut * (rule.chargeScale || 1)) * (1 + slowOf(all) / 100) + Math.round((live?.chargeTime?.() || 0) * FPS));
   };
-  const recover = rule.recover ?? 16;
+  const recover = rule.recover ?? RECOVER;
   const land = cfg.noLand ? 0
     : rule.land ?? (n.weapon === 'RL' && rule.first == null ? landDelay(pos, side) : 0);
 
@@ -197,7 +199,8 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
       : rule.pattern ? rule.pattern[(shots - 1) % rule.pattern.length]
       : hitsPerShot;
     const units = fixP != null ? fixP * n.muzzle : base0 + pellets;
-    const seq0 = rule.seq || [[0, units]];
+    /* 순환 사격(seqBullets)은 남은 탄만큼만 쏜다. 탄이 떨어지면 순환 도중에 재장전하고, 재장전 뒤에는 차지 1발부터 다시 시작한다 (베스티 : 택티컬 업). */
+    const seq0 = rule.seqBullets ? rule.seq.slice(0, Math.max(1, Math.min(rule.seq.length, Math.ceil(st.ammo)))) : rule.seq || [[0, units]];
     let lastShot = null;
     seq0.forEach(([offset, u], i) => {
       const e = add(t + land + offset, u, i === 0 ? flat : 0, i === 0 || rule.seqBullets ? 1 : 0);
@@ -219,7 +222,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
       if (shots % row.n === 0) add(t + land + (row.delay || 0), row.units);
     }
 
-    /* 탄은 공격 한 번에 1발 - 일제 사격(seqBullets, 베스티 : 택티컬 업 4발)은 발마다 1발씩 쓴다 */
+    /* 탄은 공격 한 번에 1발 - 순환 사격(seqBullets, 베스티 : 택티컬 업 차지 1발 + 3발)은 발마다 1발씩 쓴다 */
     const used = rule.seqBullets ? seq0.length : 1;
     st.ammo -= spend(used);
     if (cfg.bastion) {
@@ -277,8 +280,10 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     if (st.ammo <= 0) {
       const reload = reloadNow();
       st.ammo = ammoMaxNow();
-      yield { cover: [Math.round(t) + 1, Math.round(t + reload) + motion] };
-      t += reload + motionShift + (charged ? chargeFrames(extra) : 0);
+      /* 순환 사격은 마지막으로 쏜 발 뒤에 재장전한다 */
+      const tail = rule.seqBullets ? seq0.at(-1)[0] : 0;
+      yield { cover: [Math.round(t + tail) + 1, Math.round(t + tail + reload) + motion] };
+      t += tail + reload + motionShift + (charged ? chargeFrames(extra) : 0);
     } else {
       st.ammo = Math.min(st.ammo, ammoMaxNow());
       /* 연속 차지 사격 니케(연사 속도 rof > 60)와 rule.noCover 니케는 사격 사이에 엄폐하지 않고 바로 다음 차지에 들어간다. */
@@ -304,8 +309,9 @@ export function nikkeEvents(data, rid, cfg, pos, side, horizon = HORIZON) {
 }
 
 /* 체인 순서 - P1 부터 차례로 훑어 그 단계를 쓸 수 있는 첫 니케를 고른다. 전 단계 버스트(레드 후드)도 후보이고, out(pos) 가 참인 칸은 뺀다.
-   재진입 니케는 순수하게 그 단계인 다른 니케가 있어야 이어진다. 필수 재진입(티아 등)이 없으면 체인이 끊기고, 아니스 : 스타는 건너뛴다. */
-export function burstChain(data, team, out = () => false, noReuse = false) {
+   재진입 니케는 순수하게 그 단계인 다른 니케가 있어야 이어진다. 필수 재진입(티아 등)이 없으면 체인이 끊기고, 아니스 : 스타는 건너뛴다.
+   partial: 후보가 없는 단계 앞까지의 체인을 partial 표시와 함께 돌려준다 (그 단계 차례에 살아 있는 니케는 버스트를 쓴다, 사용자 확인). */
+export function burstChain(data, team, out = () => false, noReuse = false, partial = false) {
   /* assistStep: 기본 버스트 단계가 그 단계인 다른 아군이 없으면 그 단계로 바뀐다 (라피 : 레드 후드 전투 보조) */
   const base = team.map(s => s?.rid && data.nikkes[s.rid]?.step);
   const stepOf = (rid, pos) => {
@@ -321,12 +327,13 @@ export function burstChain(data, team, out = () => false, noReuse = false) {
     return s || null;
   };
   const chain = [];
+  const cut = () => (partial && chain.length ? Object.assign(chain, { partial: true }) : null);
   for (let stage = 1; stage <= 3; stage++) {
     /* 레드 후드(burstReuse): 앞 단계를 쓴 뒤 재사용 시간이 초기화되어 다음 단계 후보로 다시 들어간다 (자리 순서는 그대로) */
     const prev = chain.at(-1);
     const reuse = !noReuse && prev && stage >= 2 && data.nikkes[prev.rid]?.burstReuse ? prev.pos : null;
     const s = take(x => x.step === stage || x.step === 0, reuse);
-    if (!s) return null;
+    if (!s) return cut();
     chain.push(s);
     const re = ruleOf(data, s.rid, s.cfg?.treasure).reenter;
     if (!re) continue;
@@ -334,7 +341,7 @@ export function burstChain(data, team, out = () => false, noReuse = false) {
     if (again) {
       chain.push(again);
       stage = re.step;
-    } else if (re.mode === 'required') return null;
+    } else if (re.mode === 'required') return cut();
   }
   return chain;
 }

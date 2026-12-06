@@ -2,14 +2,13 @@
    대미지 = (공격력 - 방어력) x 무기 배율 x 차지 배율 x (1 + 크리티컬 기댓값 + 풀 버스트 50%) x 코드 상성 x 버프 (오버킬 포함 기록).
    다루지 않는 것: 재사용 시간 감소, 첫 풀 버스트 이후 사이클, 전투 중에만 바뀌는 차지 속도·장탄·재장전, 명중률, 별도 자원 체계. */
 
-import { burstChain, hitPositions, shotStream, WAIT, ruleOf, magazine, HORIZON, FULL_BURST_DELAY, START_DELAY } from './arena-sim.js';
+import { burstChain, hitPositions, shotStream, WAIT, ruleOf, magazine, HORIZON, FULL_BURST_DELAY, START_DELAY, RECOVER } from './arena-sim.js';
 
 /* 첫 버스트는 컷신 영상, 다음 버스트 간격은 컷신 끈 영상의 HUD 로 잰 값이다 (arena-sim.js 설명 참고). */
 const FIRST_BURST_DELAY = 25;
 const NEXT_BURST_DELAY = 32;
 const FULL_BURST_FRAMES = 600;
 const FPS = 60;
-const RECOVERY = 16;
 /* 챔피언 아레나(400레벨) 엄폐물. 다른 레벨은 호출하는 쪽이 stats.coverBase, stats.coverDef 로 넘긴다. */
 export const COVER_BASE = 1500000;
 export const COVER_DEF = 24428;
@@ -234,6 +233,9 @@ function effectiveAtk(sl, f) {
   return Math.max(1, s.atkBase * (1 + (s.atkPct || 0) + pct / 100) + (s.atkAdd || 0) + buffSum(sl, 'atkFlat', f));
 }
 
+/* 관통 특화 (무기 자체 또는 스킬 버프). 사격 한 번에 한 번 정해 엄폐 판정과 관통 대미지 ▲ 가 같이 쓴다. */
+const piercing = (sl, f) => !!(sl.d.pierce || buffSum(sl, 'pierce', f) > 0);
+
 const critRateOf = (att, f, how = {}) => Math.min(1, (att.stats.critRate ?? 0.15) + buffSum(att, 'critRate', f) / 100
   + (how.normal ? buffSum(att, 'critRateNormal', f) / 100 : 0));
 
@@ -256,7 +258,7 @@ function dealMultiplier(att, tgt, f, side, opts, how) {
     + (how.ignoreDef ? buffSum(att, 'ignoreUp', f) : 0)
     + (how.count || how.countState ? buffSum(att, 'seqUp', f) : 0)
     + (how.dot ? buffSum(att, 'dotUp', f) : 0)
-    + (how.normal && att.d.pierce ? buffSum(att, 'pierceUp', f) : 0)
+    + (how.normal && (how.pierce ?? piercing(att, f)) ? buffSum(att, 'pierceUp', f) : 0)
     + (how.normal && att.d.splash ? buffSum(att, 'splashUp', f) : 0)
     + (how.burstAoe ? buffSum(att, 'burstAoeUp', f) : 0)
     + (how.burstSingle ? buffSum(att, 'burstSingleUp', f) : 0)) / 100;
@@ -295,6 +297,7 @@ const restore = (t, amount, f = 0, shared = false) => {
 /* 공격 한 번(사격 한 발, 버스트 대미지 한 줄)의 번호. null 이면 공격마다 따로 센다.
    공용 보호막은 피사체 하나라, 같은 공격이 여러 니케를 맞혀도 보호막에는 한 번만 들어가고 나머지 니케는 막힌다. */
 let attackId = null, attackSeq = 0;
+let curAttack = null;   // 진단용 공격 기록 (opts.onAttack) - 사격 한 번 동안만 켠다
 const newAttack = () => (attackId = ++attackSeq);
 const sharedOn = (side, f) => !!side && side.sharedUntil >= f && side.shared > 0;
 
@@ -330,6 +333,7 @@ function absorb(tgt, dmg, f, tgtSide) {
     const used = Math.min(tgt.decoy, left);
     tgt.decoy -= used;
     left -= used;
+    if (curAttack) curAttack.decoy += used;
   }
   if (tgt.shieldUntil >= f && tgt.shield > 0) {
     /* 보호막 무적(레이블 망상 공유) 동안은 보호막이 줄지 않고 대미지를 전부 막는다 */
@@ -337,6 +341,7 @@ function absorb(tgt, dmg, f, tgtSide) {
     const used = Math.min(tgt.shield, left * shieldUp);
     tgt.shield -= used;
     left -= used / shieldUp;
+    if (curAttack) curAttack.shield += used / shieldUp;
   }
   if (attackId != null && tgtSide?.sharedHitId === attackId) return;   // 이 공격은 이미 공용 보호막을 맞혔다
   if (left > 0 && sharedOn(tgtSide, f)) {
@@ -344,8 +349,10 @@ function absorb(tgt, dmg, f, tgtSide) {
     const used = Math.min(tgtSide.shared, left * shieldUp);
     tgtSide.shared -= used;
     left -= used / shieldUp;
+    if (curAttack) curAttack.shared += used / shieldUp;
   }
   tgt.absorbed = (tgt.absorbed || 0) + dmg - left;
+  if (curAttack) curAttack.body += left;
   tgt.hp -= left;
   if (tgt.undyingUntil >= f && tgt.hp < 1) tgt.hp = 1;
   /* '전투불능에 이르는 공격에 피격 시' (마키마 S2): 체력 1 로 버티고 다음 프레임에 그 proc 을 터뜨린다 */
@@ -372,7 +379,7 @@ function strike(att, tgt, pct, f, side, foe, opts, how = {}) {
   /* 사망 원인 기록: 마지막으로 때린 니케와 공격 종류 */
   tgt.lastHit = { rid: att.rid, src: how.src || (how.dot ? 'dot' : 'skill'), f };
   att.dealt += dmg;
-  if (att.bomb && !how.bomb) bombAdd(att, dmg, f, side, foe, opts);
+  if (att.bomb && !how.bomb) { const r = curAttack; curAttack = null; bombAdd(att, dmg, f, side, foe, opts); curAttack = r; }
   if (tgt.stigmaRef && !how.stigma && tgt.stigmaRef.until >= f) tgt.stigmaRef.sum += dmg;
   if (how.src === 'shot') att.lastShot = { t: tgt, dmg, f };
   const steal = buffSum(att, 'lifesteal', f);
@@ -399,9 +406,9 @@ function onHitTaken(tgt, att, f, side, foe, opts) {
   /* 반격 대미지가 다시 반격을 부르지 않게 한 단계만 */
   if (hitDepth > 0) return;
   hitDepth += 1;
-  const outer = attackId;
-  attackId = null;
-  try { hitProcs(tgt, att, f, side, foe, opts); } finally { hitDepth -= 1; attackId = outer; }
+  const outer = attackId, outerRec = curAttack;
+  attackId = null; curAttack = null;
+  try { hitProcs(tgt, att, f, side, foe, opts); } finally { hitDepth -= 1; attackId = outer; curAttack = outerRec; }
 }
 function hitProcs(tgt, att, f, side, foe, opts) {
   for (const p of tgt.procs) {
@@ -1060,6 +1067,7 @@ function hitCover(sl, t, pct, f, side, opts, how = {}) {
   t.coverHitBy = sl; t.coverHitF = f;
   const dmg = base * pct * dealMultiplier(sl, t, f, side, opts, { cover: true, ignoreDef: !!how.ignoreDef });
   t.cover = Math.max(0, t.cover - dmg);
+  if (curAttack) curAttack.cover += dmg;
   opts.onCover?.({ f, att: sl, tgt: t, dmg });
   /* '엄폐물 피격 시' (슈가 S1) - chance 는 기댓값으로 쌓는다 */
   for (const p of t.procs) {
@@ -1073,7 +1081,7 @@ function hitCover(sl, t, pct, f, side, opts, how = {}) {
 
 /* 평타가 엄폐물에 막혔으면 true. 숨어 있을 때 일반 탄은 엄폐물만, 관통은 엄폐물과 몸을 함께 맞힌다.
    로켓 폭발은 숨었는지와 상관없이 엄폐물과 몸을 각각 맞힌다 (nikke.gg 아레나 메커니즘). */
-function coverTakes(sl, t, pct, f, side, opts) {
+function coverTakes(sl, t, pct, f, side, opts, pierce = piercing(sl, f)) {
   if (t.invulnUntil >= f || t.cover <= 0) return false;
   if (sl.d.splash) {
     hitCover(sl, t, pct, f, side, opts);
@@ -1082,26 +1090,32 @@ function coverTakes(sl, t, pct, f, side, opts) {
   if (!isHidden(t, f)) {
     /* 진단용 opts.exposedCover = {q, block}: 숨지 않은 대상에게 쏜 일반 탄의 q 몫이 엄폐물에도 맞는다 (block: 그만큼 몸 대미지에서 뺀다) */
     /* 진단용 opts.pierceCover: 관통탄은 숨지 않은 대상 앞 엄폐물도 같은 대미지로 맞힌다 */
-    if (opts.pierceCover && (sl.d.pierce || buffSum(sl, 'pierce', f) > 0)) { hitCover(sl, t, pct, f, side, opts); return false; }
+    if (opts.pierceCover && pierce) { hitCover(sl, t, pct, f, side, opts); return false; }
     const ex = opts.exposedCover;
     if (!ex?.q) return false;
     hitCover(sl, t, pct * ex.q, f, side, opts);
     return ex.block ? 1 - ex.q : false;
   }
   hitCover(sl, t, pct, f, side, opts);
-  /* 관통 특화 (무기 자체 또는 스킬 버프) */
-  return !(sl.d.pierce || buffSum(sl, 'pierce', f) > 0);
+  return !pierce;
 }
 
-function fireShot(sl, e, side, foe, f, opts) {
+function fireShot(sl, e, side, foe, f, opts, gain = 0) {
   const targets = resolveTargets(sl, foe, f);
   /* '풀 차지 시' 는 차지가 다 찬 순간이라 그 사격 대미지보다 먼저 건다 */
   if (!e?.streamPct && (inMode(sl, f) ? sl.d.mode.fullCharge > 100 : sl.d.charge > 0))
     for (const p of sl.procs) if (p.on === 'fullCharge') fireProc(sl, p, side, foe, f, opts, targets);
   const pct = (e?.streamPct ?? shotPercent(sl, f)) * (e?.pelletMul || 1);
   const count = sl.d.weapon === 'RL' || !e ? 1 : e.units;
+  /* '풀 차지 시' 관통 버프(스노우 화이트 : 헤비암즈 S2)까지 들어간 뒤 정한다 */
+  const pierce = piercing(sl, f);
   /* 게이지는 맞은 수만큼 차지만 대미지 칸 수는 따로 정할 수 있다 (홍련 : 신살은 맞힌 엄폐물까지 게이지에 든다). */
   newAttack();
+  /* 진단용 opts.onAttack: 사격 한 번의 입력과 결과(엄폐물·분신·보호막·몸 대미지, 게이지)를 같은 공격 번호로 묶는다 */
+  const rec = opts.onAttack ? { id: attackId, f, att: sl, pos: sl.pos, rid: sl.rid, weapon: sl.d.weapon, aim: wantedOf(sl, foe),
+    targets: targets.map(t => t.pos), blocked: [], bullets: e ? e.bullets || 0 : 1, units: e?.units ?? 0, pierce, pct,
+    critRate: critRateOf(sl, f, { normal: true }), cover: 0, decoy: 0, shield: 0, shared: 0, body: 0, gauge: gain } : null;
+  curAttack = rec;
   const reach = sl.rule.damageTargets ? (inMode(sl, f) ? sl.rule.damageTargets[1] : sl.rule.damageTargets[0]) : targets.length;
   /* RL 게이지는 폭발에 실제로 맞은 니케 수만큼 찬다 (맞은 대상 x 2 단위). 실측 단위(hits)를 둔 니케는 그 값을 쓴다. */
   if (e && sl.d.weapon === 'RL' && e.units > 0 && !e.streamPct && !inMode(sl, f)
@@ -1109,7 +1123,11 @@ function fireShot(sl, e, side, foe, f, opts) {
     /* 공용 보호막이 켜져 있으면 폭발이 여럿을 덮어도 피사체 하나다. 디코이는 따로 맞는 오브젝트라 하나 더 센다. */
     const subjects = sharedOn(foe, f) ? Math.min(1, targets.length) : targets.length + targets.filter(t => t.decoy > 0).length;
     const ratio = subjects / wantedOf(sl, foe).length;
-    if (ratio !== 1) side.gainNow[sl.pos] += (e.gain + side.aura * e.units) * (ratio - 1);
+    if (ratio !== 1) {
+      const adj = (e.gain + side.aura * e.units) * (ratio - 1);
+      side.gainNow[sl.pos] += adj;
+      if (rec) rec.gauge += adj;
+    }
   }
   targets.forEach((t, i) => {
     if (i >= reach) {
@@ -1119,12 +1137,14 @@ function fireShot(sl, e, side, foe, f, opts) {
     }
     t.hitCount += count;
     t.hitNow = (t.hitNow || 0) + count;
-    const ct = coverTakes(sl, t, pct, f, side, opts);
-    if (ct === true) return;
+    const ct = coverTakes(sl, t, pct, f, side, opts, pierce);
+    if (ct === true) { rec?.blocked.push(t.pos); return; }
     /* 일반 공격을 방어력 무시 대미지로 적용 (은화 : 택티컬 업 카모플라쥬) */
-    strike(sl, t, typeof ct === 'number' ? pct * ct : pct, f, side, foe, opts, { normal: true, src: 'shot', ignoreDef: buffSum(sl, 'ignoreDefNormal', f) > 0 });
+    strike(sl, t, typeof ct === 'number' ? pct * ct : pct, f, side, foe, opts, { normal: true, src: 'shot', pierce, ignoreDef: buffSum(sl, 'ignoreDefNormal', f) > 0 });
   });
   attackId = null;
+  curAttack = null;
+  if (rec) opts.onAttack(rec);
   sl.shots += 1;
   const mode = inMode(sl, f);
   const full = e?.streamPct ? false : mode ? sl.d.mode.fullCharge > 100 : sl.d.charge > 0;
@@ -1291,7 +1311,7 @@ function runTimerSlots(side, foe, f, opts) {
       const shotsMax = m.shots ?? (m.shotsState ? sl.modeShotMax : null);
       if (shotsMax != null && ++sl.modeShotCount >= shotsMax) sl.modeUntil = f;
       const reload = m.ammo && sl.modeShots % m.ammo === 0 ? Math.max(1, Math.round(sl.d.reload * FPS * (1 - ((sl.cfg.reloadPct || 0) + buffSum(sl, 'reloadSpd', f)) / 100))) : 0;
-      sl.modeNext = f + modeCharge(sl) + RECOVERY + reload;
+      sl.modeNext = f + modeCharge(sl) + RECOVER + reload;
     }
     for (const p of sl.procs) {
       if (p.on === 'start' && f === 0) fireProc(sl, p, side, foe, f, opts);
@@ -1476,11 +1496,12 @@ function stepBursts(side, foe, f, opts, data) {
   /* 버스트 재사용 시간이 남은 니케는 이번 순환에서 뺀다 */
   const cooling = pos => !castPos.has(pos) && side.slots[pos]?.burstReadyAt > f;
   const gone = pos => !side.slots[pos]?.alive && !castPos.has(pos);
-  const chain = burstChain(data, side.input.team, pos => gone(pos) || cooling(pos), side.reuseOff);
+  /* 단계마다 그 차례에 쓸 수 있는 니케를 고른다. 뒤 단계 후보가 쓰러져 있어도 앞 단계는 쓴다 (partial). */
+  const chain = burstChain(data, side.input.team, pos => gone(pos) || cooling(pos), side.reuseOff, true);
   let next = chain?.[side.cast.length];
   if (!next) {
     /* 재사용 시간만 기다리면 이어지는 체인은 기다린다 */
-    if (burstChain(data, side.input.team, gone, side.reuseOff)?.[side.cast.length]) {
+    if (burstChain(data, side.input.team, gone, side.reuseOff, true)?.[side.cast.length]) {
       side.nextStageAt = f + 1;
       return;
     }
@@ -1492,7 +1513,7 @@ function stepBursts(side, foe, f, opts, data) {
   if (side.slots[next.pos].stunUntil >= f) {
     const stunned = pos => !castPos.has(pos) && side.slots[pos]?.stunUntil >= f;
     const alt = burstChain(data, side.input.team,
-      pos => gone(pos) || cooling(pos) || stunned(pos), side.reuseOff)?.[side.cast.length];
+      pos => gone(pos) || cooling(pos) || stunned(pos), side.reuseOff, true)?.[side.cast.length];
     if (!alt) {
       side.nextStageAt = f + 1;
       return;
@@ -1511,7 +1532,8 @@ function stepBursts(side, foe, f, opts, data) {
      3단계는 B2 직후 (파서는 fbStart 로 읽고, 수동 규칙만 stage 3 을 쓴다). */
   if (side.cast.length === 1) fireStage(side, foe, 2, f, opts);
   if (side.cast.length === 2) fireStage(side, foe, 3, f, opts);
-  if (side.cast.length === chain.length) {
+  /* 3단계까지 이어진 체인만 풀 버스트로 간다. 다음 단계 후보가 지금 없으면 그 차례에 다시 확인한다. */
+  if (side.cast.length === chain.length && !chain.partial) {
     side.fbStartAt = f + FULL_BURST_DELAY;
     side.nextStageAt = null;
   } else {
@@ -1548,7 +1570,7 @@ function runShots(side, foe, f, opts) {
     side.spentNow += e.bullets || 0;
     if (!e.bullets) continue;
     if (inMode(sl, f) && sl.d.mode.chargeFrames) continue;
-    fireShot(sl, e, side, foe, f, opts);
+    fireShot(sl, e, side, foe, f, opts, gain);
   }
 }
 
