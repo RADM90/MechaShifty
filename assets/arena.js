@@ -6,7 +6,7 @@ import { buildTables, compute, adjustedLevel } from './cp.js';
 import { simulateBattle, COVER_BASE, COVER_DEF } from './arena-battle.js';
 import {
   FPS, RL_FRAMES, HORIZON, chargeCut, sumChargeSpeed, simulateTeam, soloGainAt,
-  configFromRoster, blankConfig, hasTreasureRule,
+  configFromRoster, blankConfig, hasTreasureRule, FULL_BURST_DELAY,
 } from './arena-sim.js';
 import { PRESETS, presetEntry, applyOverrides, migrateOverride } from './arena-spec.js';
 
@@ -754,7 +754,7 @@ function gaugeChart(sim) {
     });
     r.bursts.forEach((b, i) => {
       if (b.f > maxF) return;
-      const last = b.f === r.fullBurst;
+      const last = b.f + FULL_BURST_DELAY === r.fullBurst;
       const g = svg('g');
       g.appendChild(svg('title', {}, `${t('ar.burstN', b.stage)} · ${nikkeName(b.rid)} · ${frameText(b.f)} · ${secText(b.f)}`));
       g.appendChild(svg('line', { x1: xOf(b.f), x2: xOf(b.f), y1: y + 8, y2: C.t, class: 'ar-tick is-' + who }));
@@ -902,11 +902,12 @@ function skillTimeline(sim, maxF) {
             s.appendChild(svg('line', { x1: xOf(a.f), x2: xOf(b.f), y1: lineY, y2: lineY, class: `ar-tlRun is-${g.who}` }));
           }
           const stage = a.skill === 'burst' ? r.bursts.find(x => x.f === a.f && x.pos === pos) : null;
-          const mark = skillShape(a.skill, xOf(a.f), lineY, g.who, stage && stage.f === r.fullBurst);
+          const last = stage && stage.f + FULL_BURST_DELAY === r.fullBurst;
+          const mark = skillShape(a.skill, xOf(a.f), lineY, g.who, last);
           s.appendChild(mark);
           if (stage) {
             s.appendChild(svg('text', { x: xOf(a.f) + 9, y: lineY - 5, class: 'ar-mlabel' },
-              stage.f === r.fullBurst ? `B${stage.stage} · ${t('ar.fullBurst')}` : `B${stage.stage}`));
+              last ? `B${stage.stage} · ${t('ar.fullBurst')}` : `B${stage.stage}`));
           }
         };
         for (const e of list.slice(1)) {

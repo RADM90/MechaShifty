@@ -9,6 +9,9 @@ export const HORIZON = 900;
    다음 버스트까지는 컷신을 끈 영상의 HUD 단계 전환 간격(31~33f)이다. */
 const FIRST_BURST_DELAY = 25;   // 게이지 100 → 1버스트
 const NEXT_BURST_DELAY = 32;    // 다음 버스트까지
+export const FULL_BURST_DELAY = 6;   // 3버스트 → 풀 버스트 시작 (새 UI 영상의 단계 카운트다운 실측)
+/* 전투 시작 → 첫 사격. 영상에서 전투 시작 효과 뒤 11f 동안 사격이 없고, 12f 에 총구 섬광·대미지 숫자·탄 수 감소가 함께 뜬다(MG·AR·SMG·SG 첫 탄 11-13f, 82건). */
+export const START_DELAY = 12;
 
 /* 무기별 실제 공격 간격 (프레임). 표기 연사 속도보다 약간 길다. */
 const AUTO_INTERVAL = { 720: 6, 1440: 4, 90: 42 };
@@ -290,7 +293,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
 export function nikkeEvents(data, rid, cfg, pos, side, horizon = HORIZON) {
   const out = [];
   out.cover = [];
-  for (const e of shotStream(data, rid, cfg, pos, side, horizon)) {
+  for (const e of shotStream(data, rid, cfg, pos, side, horizon, null, {}, START_DELAY)) {
     if (e === WAIT) continue;
     if (e.cover) out.cover.push(e.cover);
     else out.push(e);
@@ -477,7 +480,7 @@ export function simulateTeam(data, team, side, opp = null, horizon = HORIZON) {
     full,
     chain,
     bursts,
-    fullBurst: bursts.length ? bursts.at(-1).f : null,
+    fullBurst: bursts.length ? bursts.at(-1).f + FULL_BURST_DELAY : null,
     cumulative,
   };
 }

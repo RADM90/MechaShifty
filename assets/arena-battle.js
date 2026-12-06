@@ -2,7 +2,7 @@
    대미지 = (공격력 - 방어력) x 무기 배율 x 차지 배율 x (1 + 크리티컬 기댓값 + 풀 버스트 50%) x 코드 상성 x 버프 (오버킬 포함 기록).
    다루지 않는 것: 재사용 시간 감소, 첫 풀 버스트 이후 사이클, 전투 중에만 바뀌는 차지 속도·장탄·재장전, 명중률, 별도 자원 체계. */
 
-import { burstChain, hitPositions, shotStream, WAIT, ruleOf, magazine, HORIZON } from './arena-sim.js';
+import { burstChain, hitPositions, shotStream, WAIT, ruleOf, magazine, HORIZON, FULL_BURST_DELAY, START_DELAY } from './arena-sim.js';
 
 /* 첫 버스트는 컷신 영상, 다음 버스트 간격은 컷신 끈 영상의 HUD 로 잰 값이다 (arena-sim.js 설명 참고). */
 const FIRST_BURST_DELAY = 25;
@@ -100,7 +100,7 @@ function makeSide(data, input, horizon, opts) {
     };
     /* 부활하면 그 프레임부터 새로 쏜다 */
     sl.newStream = start => { sl.st.t = start; sl.stream = shotStream(data, sl.rid, sl.cfg, sl.pos, input.side, horizon, live, sl.st, start); };
-    sl.newStream(0);
+    sl.newStream(START_DELAY);
   });
   let aura = 0;
   slots.forEach(sl => { if (sl) sl.team = slots; });
@@ -114,7 +114,7 @@ function makeSide(data, input, horizon, opts) {
     dealtTrace: Array.from({ length: n }, () => new Float64Array(horizon + 1)),
     hpTrace: Array.from({ length: n }, () => new Float64Array(horizon + 1)),
     sum: 0, full: null, nextStageAt: null, cast: [], bursts: [],
-    fbUntil: -1, fullBurst: null, chainBroken: false, deaths: [], events: [], gainNow: new Float64Array(n),
+    fbUntil: -1, fullBurst: null, fbStartAt: null, chainBroken: false, deaths: [], events: [], gainNow: new Float64Array(n),
     spentNow: 0, shared: 0, sharedUntil: -1,
   };
 }
@@ -1464,6 +1464,13 @@ function stepBursts(side, foe, f, opts, data) {
     side.cast = [];
     side.reuseOff = true;   // 레드 후드 재사용 시간 초기화는 전투 중 1회
   }
+  /* 3버스트를 쓰고 FULL_BURST_DELAY 뒤에 풀 버스트가 시작된다 */
+  if (side.fbStartAt === f) {
+    side.fbStartAt = null;
+    side.fullBurst = f;
+    side.fbUntil = f + FULL_BURST_FRAMES + (side.fbBonus || 0);
+    side.fbBonus = 0;
+  }
   if (side.nextStageAt !== f) return;
   const castPos = new Set(side.cast.map(s => s.pos));
   /* 버스트 재사용 시간이 남은 니케는 이번 순환에서 뺀다 */
@@ -1505,9 +1512,7 @@ function stepBursts(side, foe, f, opts, data) {
   if (side.cast.length === 1) fireStage(side, foe, 2, f, opts);
   if (side.cast.length === 2) fireStage(side, foe, 3, f, opts);
   if (side.cast.length === chain.length) {
-    side.fullBurst = f;
-    side.fbUntil = f + FULL_BURST_FRAMES + (side.fbBonus || 0);
-    side.fbBonus = 0;
+    side.fbStartAt = f + FULL_BURST_DELAY;
     side.nextStageAt = null;
   } else {
     side.nextStageAt = f + NEXT_BURST_DELAY;
