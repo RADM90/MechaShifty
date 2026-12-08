@@ -265,9 +265,9 @@ const STR = {
   'ar.loading': ['아레나 자료를 불러오는 중…', 'Loading arena data…', 'アリーナデータを読み込み中…'],
   'ar.title': ['아레나 버스트 타이밍 비교', 'Arena burst timing', 'アリーナのバースト速度比較'],
   'ar.lead': [
-    '내 니케 스펙으로 덱을 짜고 상대 덱과 게이지가 차는 시점을 프레임 단위로 비교합니다. 상대 스펙은 알 수 없으므로 난이도를 골라 가정합니다. 아직 초안이라 수치는 참고용입니다.',
-    'Build decks from your Nikkes and compare, frame by frame, when each side fills its burst gauge. Opponent specs are unknown, so pick a level to assume them. This is an early draft, so treat the numbers as a guide.',
-    '手持ちのニケで編成し、相手とのバーストゲージの溜まり方をフレーム単位で比べます。相手のスペックは分からないため、強さを選んで仮定します。試作版のため数値は目安です。',
+    '내 니케 스펙으로 덱을 짜고 상대 덱과 게이지가 차는 시점을 프레임 단위로 비교합니다. 상대 스펙은 알 수 없으므로 난이도를 골라 가정합니다. 아직 베타 버전이라 수치는 참고용입니다.',
+    'Build decks from your Nikkes and compare, frame by frame, when each side fills its burst gauge. Opponent specs are unknown, so pick a level to assume them. This is a beta, so treat the numbers as a guide.',
+    '手持ちのニケで編成し、相手とのバーストゲージの溜まり方をフレーム単位で比べます。相手のスペックは分からないため、強さを選んで仮定します。ベータ版のため数値は目安です。',
   ],
   'ar.modeLabel': ['아레나 종류', 'Arena type', 'アリーナの種類'],
   'ar.mode.rookie': ['루키 아레나 (1덱)', 'Rookie Arena (1 deck)', 'ルーキーアリーナ (1編成)'],
@@ -368,6 +368,12 @@ const STR = {
   ],
   'ar.linkAuto': ['링크 자동 계산', 'Auto-pick Link', 'リンク自動計算'],
   'ar.atk': [n => `최종 공격력 ${n}`, n => `Final ATK ${n}`, n => `最終攻撃力 ${n}`],
+  'ar.cpPenalty': [n => `전투력 부족: 능력치 ${n}% 감소`, n => `CP deficit: stats -${n}%`, n => `戦闘力不足: ステータス${n}%減少`],
+  'ar.cpPenaltyHint': [
+    '팀 전투력이 상대의 84.6%보다 낮아 체력·공격력·방어력이 깎입니다.',
+    "Team CP is below 84.6% of the other team's, so HP, ATK and DEF are reduced.",
+    'チーム戦闘力が相手の84.6%を下回るため、HP・攻撃力・防御力が減少します。',
+  ],
   'ar.resetDecks': ['덱 비우기', 'Clear decks', '編成をクリア'],
   'ar.noRoster': [
     '불러온 계정 자료가 없어 모든 니케를 기본 스펙으로 표시합니다.',
@@ -447,10 +453,15 @@ const STR = {
     'Checked against the community table, 186 of 227 entries land within 5%. Machine guns use a fire-rate formula confirmed on shooting range videos instead of the table, iDoll Sun and Aigis use game data, and small-magazine ARs differ because reloads are included.',
     'コミュニティの表と照合すると227件中186件が5%以内です。MGは表ではなく射撃場の動画で確認した連射式を使い、iDoll サンとアイギスはゲームデータを使います。弾数の少ないARはリロードを含むため差が出ます。',
   ],
+  'ar.note7': [
+    '루키·스페셜 아레나에서는 팀 전투력이 상대의 84.6%보다 낮으면 체력·공격력·방어력이 20%부터 최대 90%까지 깎입니다. 챔피언 아레나와 상대 난이도 기본, 빈칸이 있는 덱에는 적용하지 않습니다.',
+    "In Rookie and Special Arena, a team below 84.6% of the other team's CP loses 20% to 90% of its HP, ATK and DEF. This is not applied in Champion Arena, at the Basic opponent level, or when a deck has empty slots.",
+    'ルーキー・スペシャルアリーナでは、チーム戦闘力が相手の84.6%を下回るとHP・攻撃力・防御力が20%から最大90%まで減少します。チャンピオンアリーナ、相手の強さ「基本」、空き枠のある編成には適用しません。',
+  ],
   'ar.note6': [
-    '대미지 계산은 초안입니다. 버스트와 일반 스킬의 대미지·버프, 무기 변경, 지속 대미지, 회복, 보호막, 엄폐물을 넣었습니다. 영상 3개의 니케별 대미지와 비교하면 절반쯤이 실제의 2배 이내이고, 사망 시점은 평균 2초 넘게 어긋납니다. 상대 스펙을 모르면 승패 예측으로 쓰기 어렵습니다. 조건이 복잡한 스킬과 애장품으로 바뀐 스킬의 대미지는 일부 빠져 있습니다. 빗나간 사망 예측이 버스트 순서를 끊지 않도록 자기 팀 풀 버스트 전에는 체력이 0이 되어도 쓰러지지 않게 계산합니다. 로산나의 충전처럼 전투불능에 걸린 효과는 체력이 0이 되는 순간 발동합니다.',
-    'Damage is a draft. It covers burst and regular skill damage and buffs, weapon changes, damage over time, healing, shields and cover. Against per-Nikke damage from 3 videos, about half land within 2x of the real value, and knockout times miss by over 2 seconds on average. Without the opponent\'s stats it is not a reliable win predictor. Skills with complex conditions and skills changed by treasures are partly missing. To keep a wrong knockout prediction from breaking the burst order, a Nikke is not knocked out before her team\'s Full Burst even at 0 HP. Effects triggered by a knockout, such as Rosanna\'s gauge charge, still fire the moment HP reaches 0.',
-    'ダメージ計算は試作です。バーストと通常スキルのダメージ・バフ、武器変更、持続ダメージ、回復、シールド、遮蔽物を反映しています。動画3本のニケ別ダメージと比べると約半数が実際の2倍以内で、戦闘不能の時点は平均2秒以上ずれます。相手の育成状況が不明なら勝敗予測には向きません。条件が複雑なスキルや、愛用品で変わるスキルのダメージは一部未対応です。外れた戦闘不能の予測がバーストの順番を崩さないよう、自チームのフルバースト前はHPが0になっても戦闘不能にしません。ロザンナのチャージのように戦闘不能で発動する効果は、HPが0になった瞬間に発動します。',
+    '대미지 계산은 베타 버전입니다. 버스트와 일반 스킬의 대미지·버프, 무기 변경, 지속 대미지, 회복, 보호막, 엄폐물을 넣었습니다. 영상 3개의 니케별 대미지와 비교하면 절반쯤이 실제의 2배 이내이고, 사망 시점은 평균 2초 넘게 어긋납니다. 상대 스펙을 모르면 승패 예측으로 쓰기 어렵습니다. 조건이 복잡한 스킬과 애장품으로 바뀐 스킬의 대미지는 일부 빠져 있습니다. 빗나간 사망 예측이 버스트 순서를 끊지 않도록 자기 팀 풀 버스트 전에는 체력이 0이 되어도 쓰러지지 않게 계산합니다. 로산나의 충전처럼 전투불능에 걸린 효과는 체력이 0이 되는 순간 발동합니다.',
+    'Damage calculation is in beta. It covers burst and regular skill damage and buffs, weapon changes, damage over time, healing, shields and cover. Against per-Nikke damage from 3 videos, about half land within 2x of the real value, and knockout times miss by over 2 seconds on average. Without the opponent\'s stats it is not a reliable win predictor. Skills with complex conditions and skills changed by treasures are partly missing. To keep a wrong knockout prediction from breaking the burst order, a Nikke is not knocked out before her team\'s Full Burst even at 0 HP. Effects triggered by a knockout, such as Rosanna\'s gauge charge, still fire the moment HP reaches 0.',
+    'ダメージ計算はベータ版です。バーストと通常スキルのダメージ・バフ、武器変更、持続ダメージ、回復、シールド、遮蔽物を反映しています。動画3本のニケ別ダメージと比べると約半数が実際の2倍以内で、戦闘不能の時点は平均2秒以上ずれます。相手の育成状況が不明なら勝敗予測には向きません。条件が複雑なスキルや、愛用品で変わるスキルのダメージは一部未対応です。外れた戦闘不能の予測がバーストの順番を崩さないよう、自チームのフルバースト前はHPが0になっても戦闘不能にしません。ロザンナのチャージのように戦闘不能で発動する効果は、HPが0になった瞬間に発動します。',
   ],
   'ar.note5': [
     '첫 풀 버스트 사이클까지만 계산합니다(최대 15초). 쿨타임과 그 뒤의 전투, 승패 판정은 다루지 않습니다.',

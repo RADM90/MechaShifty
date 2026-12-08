@@ -351,3 +351,10 @@ export function penalty(T, targetCP, myCP) {
   for (const [d, p] of T.penalty) { if (d <= probe) hit = p; else break; }
   return { deficit, penalty: hit };
 }
+
+/* 루키·스페셜 아레나의 전투력 부족 페널티 (캠페인 표와 다르다). 상대의 84.6% 미만이면 20% 부터, 부족률 1%p 마다 2.8%p 씩 최대 90% 까지 깎인다.
+   nikke.gg 아레나 메커니즘의 CP Deficit 그래프이고, 스페셜 아레나 영상의 부족률 15-32% 실측과 맞는다. */
+export function arenaPenalty(myCP, foeCP) {
+  if (!myCP || !foeCP || myCP >= foeCP * 0.846) return 0;
+  return Math.min(0.9, Math.max(0.2, 0.2 + 2.8 * (1 - myCP / foeCP - 0.155)));
+}

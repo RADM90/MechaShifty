@@ -2,7 +2,7 @@
    내 스펙은 계산기 탭이 불러 둔 계정 자료를 읽고, 상대 스펙은 난이도 프리셋(arena-spec.js)으로 가정하며 칸마다 덮어쓸 수 있다. */
 
 import { currentRoster, toInput } from './roster.js';
-import { buildTables, compute, adjustedLevel } from './cp.js';
+import { buildTables, compute, adjustedLevel, arenaPenalty } from './cp.js';
 import { simulateBattle, COVER_BASE, COVER_DEF } from './arena-battle.js';
 import {
   FPS, RL_FRAMES, HORIZON, chargeCut, sumChargeSpeed, simulateTeam, soloGainAt,
@@ -20,6 +20,8 @@ const STAT_TABLES = ['syncro_stat', 'attraction_stat', 'attraction_grade', 'equi
   'equip_option', 'cube_stat', 'collection_stat', 'collection_bonus'];
 /* 챔피언 아레나만 레벨이 고정이고, 나머지는 현재 레벨 그대로다. */
 const MODE_LEVEL = { champion: { mode: 'fix', at: 400 } };
+/* 전투력 부족 페널티가 있는 모드. 챔피언 아레나는 부족률 50% 에서도 깎이지 않았다 (영상 확인). */
+const PENALTY_MODES = new Set(['rookie', 'special']);
 
 let ctx = null, data = null, st = null, root = null, cubeTable = null, statT = null, presets = {};
 let refs = null;               // 시점을 움직일 때 다시 칠할 칸들
@@ -182,6 +184,7 @@ function entryStats(mode, n, e) {
   const opt = name => (e.gear || []).flatMap(g => g.options || []).filter(o => o.name === name)
     .reduce((sum, o) => sum + (statT.optionValue.get(`${name}|${o.level}`) || 0), 0);
   return {
+    cp: res.cp,
     atk: withStartBuff(n.rid, res.stats, opt('공증'), e.skills),
     ...atkParts(n.rid, res.stats, opt('공증'), e.skills),
     hp: res.stats.hp,
@@ -257,11 +260,41 @@ function teamOf(mode, who, match) {
 }
 const otherSide = side => (side === 'attack' ? 'defense' : 'attack');
 
+/* 팀 전투력. 빈칸이나 스펙을 모르는 니케가 있으면 null */
+function teamCp(mode, who, match) {
+  let sum = 0;
+  for (const [pos, rid] of st.decks[mode][who][match].entries()) {
+    const cp = rid && (who === 'foe' || rosterMap?.has(rid)) ? battleStats(mode, who, rid, match, pos)?.cp : null;
+    if (!cp) return null;
+    sum += cp;
+  }
+  return sum;
+}
+
+/* 전투력이 낮은 팀의 능력치 감소율. 상대 난이도 '기본' 은 스펙 없이 덱 구성만 보므로 적용하지 않는다. */
+function teamPenalty(mode, match) {
+  const none = { me: 0, foe: 0 };
+  if (!PENALTY_MODES.has(mode) || st.preset === 'basic') return none;
+  const me = teamCp(mode, 'me', match), foe = teamCp(mode, 'foe', match);
+  return me && foe ? { me: arenaPenalty(me, foe), foe: arenaPenalty(foe, me) } : none;
+}
+
+function weaken(team, penalty) {
+  if (!penalty) return team;
+  return team.map(s => {
+    if (!s) return s;
+    const stats = { ...s.stats };
+    for (const k of ['atk', 'atkBase', 'atkAdd', 'hp', 'def']) if (stats[k]) stats[k] *= 1 - penalty;
+    return { ...s, stats };
+  });
+}
+
 /* deaths: 'hold' 는 첫 풀 버스트 비교용(체력 0 이어도 풀 버스트까지 버팀), 'all' 은 체력 0 이 되는 순간 쓰러진다 */
 function simulateMatch(mode, match, deaths = 'hold') {
+  const penalty = teamPenalty(mode, match);
   const r = simulateBattle(data,
-    { team: teamOf(mode, 'me', match), side: st.side },
-    { team: teamOf(mode, 'foe', match), side: otherSide(st.side) },
+    { team: weaken(teamOf(mode, 'me', match), penalty.me), side: st.side },
+    { team: weaken(teamOf(mode, 'foe', match), penalty.foe), side: otherSide(st.side) },
     { damageScale: st.tune.damage / 100, deaths });
   return { me: r.a, foe: r.b };
 }
@@ -365,7 +398,7 @@ function controls() {
   const wrap = el('section', 'op-group ar-controls');
   const head = el('div', 'ar-head');
   const title = el('h3', null, t('ar.title'));
-  title.appendChild(el('span', 'ar-draft', 'Draft'));
+  title.appendChild(el('span', 'ar-draft', 'Beta'));
   head.appendChild(title);
   wrap.appendChild(head);
   wrap.appendChild(el('p', 'op-note', t('ar.lead')));
@@ -641,6 +674,12 @@ function deckTable(who, match, sim) {
   const head = el('h4', 'ar-deckHead');
   const dot = el('span', 'ar-dot ' + (who === 'me' ? 'is-me' : 'is-foe'));
   head.append(dot, document.createTextNode(`${who === 'me' ? t('ar.me') : t('ar.foe')} · ${t(st.side === (who === 'me' ? 'attack' : 'defense') ? 'ar.attack' : 'ar.defense')}`));
+  const penalty = teamPenalty(st.mode, match)[who];
+  if (penalty) {
+    const tag = el('span', 'ar-linkAtk', t('ar.cpPenalty', Math.round(penalty * 100)));
+    tag.title = t('ar.cpPenaltyHint');
+    head.appendChild(tag);
+  }
   const link = linkSlots(st.mode, who, match);
   if (link?.manual) {
     head.appendChild(btn(t('ar.linkAuto'), () => {
@@ -1187,7 +1226,7 @@ function notes() {
   const wrap = el('section', 'op-group');
   wrap.appendChild(el('h3', null, t('ar.notes')));
   const ul = el('ul', 'ar-notes');
-  for (const k of ['ar.note1', 'ar.note2', 'ar.note3', 'ar.note4', 'ar.note6', 'ar.note5']) ul.appendChild(el('li', null, t(k)));
+  for (const k of ['ar.note1', 'ar.note2', 'ar.note3', 'ar.note4', 'ar.note7', 'ar.note6', 'ar.note5']) ul.appendChild(el('li', null, t(k)));
   wrap.appendChild(ul);
   return wrap;
 }

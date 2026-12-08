@@ -1931,7 +1931,7 @@ table.sc-tbl .sc-total th, table.sc-tbl .sc-total td {
 
 /* ── 아레나 탭 (Draft) ─────────────────────────────────────── */
 .tabs button[data-tab="arena"]::after {
-  content: "Draft"; margin-left: 6px; padding: 1px 6px; border-radius: 999px;
+  content: "Beta"; margin-left: 6px; padding: 1px 6px; border-radius: 999px;
   font-size: 12.5px; font-weight: 700; color: var(--amber);
   border: 1px solid currentColor; vertical-align: 1px;
 }

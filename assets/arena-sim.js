@@ -12,8 +12,8 @@ const NEXT_BURST_DELAY = 32;    // 다음 버스트까지
 export const FULL_BURST_DELAY = 6;   // 3버스트 → 풀 버스트 시작 (새 UI 영상의 단계 카운트다운 실측)
 /* 전투 시작 → 첫 사격. 영상에서 전투 시작 효과 뒤 11f 동안 사격이 없고, 12f 에 총구 섬광·대미지 숫자·탄 수 감소가 함께 뜬다(MG·AR·SMG·SG 첫 탄 11-13f, 82건). */
 export const START_DELAY = 12;
-/* 풀 차지 사격 뒤 엄폐 -> 다음 차지 시작. S03 영상 탄 수 감소 간격 - 차지 시간이 RL 4f(61건). 무기 변경 모드 사격도 같은 값을 쓴다. */
-export const RECOVER = 4;
+/* RL·SR 풀 차지 사격 → 다음 차지 시작 (사용자 로스터로 차지 시간을 아는 영상의 탄 수 감소 간격 실측). 이 동안 숨지 않는다. 무기 변경 모드 사격도 같은 값을 쓴다. */
+export const RECOVER = 12;
 
 /* 무기별 실제 공격 간격 (프레임). 표기 연사 속도보다 약간 길다. */
 const AUTO_INTERVAL = { 720: 6, 1440: 4, 90: 42 };
@@ -113,7 +113,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     : magazine(n.ammo, cfg);
   /* 재장전 속도 합이 100% 를 넘으면 즉시 재장전으로 본다 (최소 1프레임) */
   const reloadNow = () => Math.max(1, Math.round(n.reload * FPS * (1 - ((cfg.reloadPct || 0) + (live?.reload?.() || 0)) / 100)));
-  /* 엄폐 모션 (진단용 cfg.coverMotion = {pre, post, shift, recover}): 엄폐마다 들어가는 모션 post f 와 나오는 모션 pre f 를 엄폐 구간에 붙인다 */
+  /* 엄폐 모션 (진단용 cfg.coverMotion = {pre, post, shift}): 엄폐마다 들어가는 모션 post f 와 나오는 모션 pre f 를 엄폐 구간에 붙인다 */
   const CM = cfg.coverMotion;
   const motion = CM ? (CM.pre || 0) + (CM.post || 0) : 0;
   const motionShift = CM?.shift ? motion : 0;   // shift: 사격 재개도 모션만큼 늦춘다
@@ -167,7 +167,8 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     const cut = chargeCut(sumChargeSpeed(all));
     return Math.max(1, (baseCharge - cut * (rule.chargeScale || 1)) * (1 + slowOf(all) / 100) + Math.round((live?.chargeTime?.() || 0) * FPS));
   };
-  const recover = rule.recover ?? RECOVER;
+  /* 연속 차지 사격 니케(연사 속도 rof > 60)는 쏘고 바로 다음 차지에 들어간다 */
+  const recover = rule.recover ?? ((n.rof ?? 60) > 60 ? 0 : RECOVER);
   const land = cfg.noLand ? 0
     : rule.land ?? (n.weapon === 'RL' && rule.first == null ? landDelay(pos, side) : 0);
 
@@ -286,10 +287,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
       t += tail + reload + motionShift + (charged ? chargeFrames(extra) : 0);
     } else {
       st.ammo = Math.min(st.ammo, ammoMaxNow());
-      /* 연속 차지 사격 니케(연사 속도 rof > 60)와 rule.noCover 니케는 사격 사이에 엄폐하지 않고 바로 다음 차지에 들어간다. */
-      const rm = CM?.recover ? motion : 0;
-      if (charged && !((n.rof ?? 60) > 60) && !rule.noCover) yield { cover: [Math.round(t) + 1, Math.round(t + Math.min(recover, next)) + rm] };
-      t += next + (CM?.shift && charged && !((n.rof ?? 60) > 60) && !rule.noCover ? rm : 0);
+      t += next;
     }
   }
 }

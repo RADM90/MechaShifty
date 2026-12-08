@@ -455,13 +455,13 @@ function spreadFrom(att, foe, primary) {
   return [primary, ...near.filter(x => x !== primary).sort((a, b) => Math.abs(a.pos - primary.pos) - Math.abs(b.pos - primary.pos))];
 }
 
-/* 평타 조준. 대상이 엄폐하거나 죽으면, 또는 쏘는 쪽이 재장전하거나 도발이 끝나면 기본 순서에서 엄폐하지 않은 첫 니케를 다시 고른다.
-   쏠 때만 불리므로 지난번 뒤로 대상이 엄폐했던 순간을 거슬러 따라가고, 모두 숨어 있으면 지금 대상을 그대로 쏜다. */
+/* 평타 조준. 대상이 죽거나, 쏘는 쪽이 재장전하거나, 도발이 끝나면 기본 순서에서 엄폐하지 않은 첫 니케를 다시 고른다.
+   재장전하거나 기절한 대상은 바꾸지 않고 그 엄폐물을 계속 쏜다 (영상 확인). */
 function aimOf(att, foe, f) {
   const order = (fromRight(att, foe) ? [4, 3, 2, 1, 0] : [0, 1, 2, 3, 4]).map(p => foe.slots[p]);
-  const visibleAt = (g, skip) => order.find(x => x?.alive && x !== skip && x.stealthUntil < g && !isHidden(x, g));
-  /* 대상이 숨은 뒤 이 프레임 수만큼은 그대로 쏜다 (그동안은 엄폐물에 맞는다). 진단용 opts.retargetDelay, 기본 0 = 즉시 바꿈 */
-  const delay = foe.opts?.retargetDelay ?? 0;
+  const visibleAt = (g, skip) => order.find(x => x?.alive && x !== skip && x.stealthUntil < g && !x.hidden[g]);
+  /* 진단용 opts.retargetDelay: 대상이 숨은 뒤 이 프레임 수가 지나면 대상을 바꾼다 (기본은 바꾸지 않음) */
+  const delay = foe.opts?.retargetDelay ?? Infinity;
   const lock = foe.opts?.chargeLock && att.d.charge > 0 && (foe.opts.chargeLock !== 'SR' || att.d.weapon === 'SR');
   if (!att.aim?.alive || att.aimReset || att.aim.stealthUntil >= f) {
     att.aim = (lock && visibleAt(Math.max(0, f - att.d.charge))) || visibleAt(f) || order.find(x => x?.alive && x.stealthUntil < f) || order.find(x => x?.alive);
@@ -470,7 +470,7 @@ function aimOf(att, foe, f) {
   } else if (!lock) {
     /* 진단용 opts.chargeLock ('all' | 'SR'): 차지 무기는 차지 시작 때 고른 대상을 재장전·사망 전까지 유지한다 (숨으면 엄폐물에 맞는다) */
     for (let g = (att.aimAt ?? f) + 1; g <= f; g++) {
-      if (!isHidden(att.aim, g)) { att.aimHid = null; continue; }
+      if (!att.aim.hidden[g]) { att.aimHid = null; continue; }
       att.aimHid ??= g;
       if (g - att.aimHid < delay) continue;
       const next = visibleAt(g, att.aim);
@@ -1136,9 +1136,10 @@ function fireShot(sl, e, side, foe, f, opts, gain = 0) {
       return;
     }
     t.hitCount += count;
-    t.hitNow = (t.hitNow || 0) + count;
     const ct = coverTakes(sl, t, pct, f, side, opts, pierce);
     if (ct === true) { rec?.blocked.push(t.pos); return; }
+    /* 엄폐물만 맞은 사격은 피격 횟수(홍련·자칼 반격 게이지)에 넣지 않는다 */
+    t.hitNow = (t.hitNow || 0) + count;
     /* 일반 공격을 방어력 무시 대미지로 적용 (은화 : 택티컬 업 카모플라쥬) */
     strike(sl, t, typeof ct === 'number' ? pct * ct : pct, f, side, foe, opts, { normal: true, src: 'shot', pierce, ignoreDef: buffSum(sl, 'ignoreDefNormal', f) > 0 });
   });
