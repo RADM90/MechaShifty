@@ -32,7 +32,7 @@ export function chargeCut(pct) {
 }
 
 /* 차지 속도 ▼ 합(음수) - 차지 시간이 그 비율만큼 늘어난다 (에이다 특수 개조 300% ▼) */
-const slowOf = values => values.reduce((s, v) => s + (v < 0 ? -v : 0), 0);
+export const slowOf = values => values.reduce((s, v) => s + (v < 0 ? -v : 0), 0);
 
 /* 같은 수치끼리 묶어 합한 뒤 반올림해 더한다 - 옵션 여러 줄을 게임이 합치는 방식으로 측정된 규칙. */
 export function sumChargeSpeed(values) {
@@ -159,14 +159,20 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
   const speeds = cfg.chargeValues || [];
   const charged = n.charge > 0 || rule.first != null;
   const baseCharge = rule.baseCharge ?? n.charge;
+  /* 단축표는 차지 1초(60f) 기준이라 무기 자신의 차지 시간에 비례해 늘리고 줄인다 (리버렐리오 90f 차속 13.3% 첫 사격 실측 78f, 홍련 : 흑영 18f) */
+  const chargeScale = rule.chargeScale ?? (baseCharge > 0 ? baseCharge / FPS : 1);
   const chargeFrames = extra => {
     const fix = live?.chargeFix?.();
     if (fix != null) return fix;
     if (rule.fixedCharge) return baseCharge;
     const all = [...speeds, ...extra, ...liveCharge()];
     const cut = chargeCut(sumChargeSpeed(all));
-    return Math.max(1, (baseCharge - cut * (rule.chargeScale || 1)) * (1 + slowOf(all) / 100) + Math.round((live?.chargeTime?.() || 0) * FPS));
+    /* chargeCasterF: 시전자 기준 차지 속도 (시전자 차지 프레임 x N%) 를 프레임으로 뺀다 */
+    return Math.max(1, (baseCharge - cut * chargeScale) * (1 + slowOf(all) / 100) + Math.round((live?.chargeTime?.() || 0) * FPS)
+      - (live?.chargeCasterF?.() || 0));
   };
+  /* 이 니케의 지금 차지 프레임 - 시전자 기준 차지 속도 버프를 줄 때 시전자 쪽에서 읽는다 */
+  if (st) st.chargeNow = () => (charged ? chargeFrames([]) : 0);
   /* 연속 차지 사격 니케(연사 속도 rof > 60)는 쏘고 바로 다음 차지에 들어간다 */
   const recover = rule.recover ?? ((n.rof ?? 60) > 60 ? 0 : RECOVER);
   const land = cfg.noLand ? 0
@@ -178,7 +184,8 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
   const everyHits = rule.everyHits || [];
   const everyShots = rule.everyShots || [];
   const hitCounters = everyHits.map(() => 0);
-  let t = start + (charged ? (rule.first ?? chargeFrames([])) : (rule.first ?? 0));
+  /* firstWait: 첫 차지 뒤 사격까지 고정 대기 (레이븐·A2 실측 첫 사격에서 데이터 차지를 뺀 나머지) */
+  let t = start + (charged ? (rule.first ?? chargeFrames([]) + (rule.firstWait || 0)) : (rule.first ?? 0));
   st.ammo = ammoMaxNow();
   let shots = 0, fired = 0;
   let dotStart = null;
@@ -275,7 +282,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     const next = !charged ? Math.max(1, Math.round(interval / (1 + (live?.rof?.() || 0) / 100)))
       : fix != null ? fix + (rule.cycle != null ? rule.cycle - baseCharge : recover)
       : measured != null
-        ? Math.max(1, measured - (chargeCut(sumChargeSpeed([...speeds, ...extra, ...liveCharge()])) - chargeCut(sumChargeSpeed(extra))) * (rule.chargeScale || 1))
+        ? Math.max(1, measured - (chargeCut(sumChargeSpeed([...speeds, ...extra, ...liveCharge()])) - chargeCut(sumChargeSpeed(extra))) * chargeScale - (live?.chargeCasterF?.() || 0))
         : (rule.cycle ?? (chargeFrames(extra) + recover));
 
     if (st.ammo <= 0) {
@@ -284,10 +291,18 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
       /* 순환 사격은 마지막으로 쏜 발 뒤에 재장전한다 */
       const tail = rule.seqBullets ? seq0.at(-1)[0] : 0;
       yield { cover: [Math.round(t + tail) + 1, Math.round(t + tail + reload) + motion] };
-      t += tail + reload + motionShift + (charged ? chargeFrames(extra) : 0);
+      t += tail + reload + motionShift;
+      /* 차지 시간은 차지를 시작하는 프레임(재장전 끝)의 버프로 정한다 */
+      if (charged && Math.floor(t) > st.t) { st.t = Math.floor(t); yield WAIT; }
+      t += charged ? chargeFrames(extra) : 0;
     } else {
       st.ammo = Math.min(st.ammo, ammoMaxNow());
-      t += next;
+      if (charged && fix == null && measured == null && rule.cycle == null) {
+        /* 일반 차지 무기는 사격 뒤 recover 가 지나 차지를 시작하는 프레임의 버프로 차지 시간을 정한다 (풀 버스트 시작 직후 홍련 : 흑영 간격 32f 실측) */
+        t += recover;
+        if (Math.floor(t) > st.t) { st.t = Math.floor(t); yield WAIT; }
+        t += chargeFrames(extra);
+      } else t += next;
     }
   }
 }

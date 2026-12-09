@@ -2,7 +2,7 @@
    대미지 = (공격력 - 방어력) x 무기 배율 x 차지 배율 x (1 + 크리티컬 기댓값 + 풀 버스트 50%) x 코드 상성 x 버프 (오버킬 포함 기록).
    다루지 않는 것: 재사용 시간 감소, 첫 풀 버스트 이후 사이클, 전투 중에만 바뀌는 차지 속도·장탄·재장전, 명중률, 별도 자원 체계. */
 
-import { burstChain, hitPositions, shotStream, WAIT, ruleOf, magazine, HORIZON, FULL_BURST_DELAY, START_DELAY, RECOVER } from './arena-sim.js';
+import { burstChain, hitPositions, shotStream, WAIT, ruleOf, magazine, chargeCut, sumChargeSpeed, slowOf, HORIZON, FULL_BURST_DELAY, START_DELAY, RECOVER } from './arena-sim.js';
 
 /* 첫 버스트는 컷신 영상, 다음 버스트 간격은 컷신 끈 영상의 HUD 로 잰 값이다 (arena-sim.js 설명 참고). */
 const FIRST_BURST_DELAY = 25;
@@ -85,6 +85,8 @@ function makeSide(data, input, horizon, opts) {
       /* 차지 속도 증가 효과 면역(리버렐리오)이면 양수 버프는 받지 않는다 */
       charge: () => vals('chargeSpd').filter(v => v < 0 || !(sl.chargeImmuneUntil >= sl.st.now)),
       chargeFix: () => { const v = vals('chargeFix'); return v.length ? Math.round(v[v.length - 1] * FPS) : null; },
+      /* 시전자 기준 차지 속도로 줄어드는 프레임 합. 차지 속도 증가 효과 면역이면 받지 않는다 */
+      chargeCasterF: () => (sl.chargeImmuneUntil >= sl.st.now ? 0 : vals('chargeCasterF').reduce((x, y) => x + y, 0)),
       warm: () => vals('warmUp').reduce((x, y) => x + y, 0),
       pelletFix: () => { const v = vals('pelletFix'); return v.length ? v[v.length - 1] : null; },
       /* 장탄 수 무한: 무기 변경 효과 또는 버프 (그레이브 미래 예지) */
@@ -230,7 +232,8 @@ function effectiveAtk(sl, f) {
   const perLost = buffSum(sl, 'atkPerLost', f);
   const pct = buffSum(sl, 'atk', f) + (perLost ? perLost * Math.max(0, 1 - sl.hp / maxHpOf(sl, f)) * 100 : 0);
   if (s.atkBase == null) return Math.max(1, s.atk * (1 + pct / 100) + buffSum(sl, 'atkFlat', f));
-  return Math.max(1, s.atkBase * (1 + (s.atkPct || 0) + pct / 100) + (s.atkAdd || 0) + buffSum(sl, 'atkFlat', f));
+  /* atkAdd: 전투 시작 '시전자의 최종 최대 체력의 N% 만큼 공격력 ▲' - 최종 최대 체력이라 아레나 큐브 최대 체력 ▲ 를 곱한다 */
+  return Math.max(1, s.atkBase * (1 + (s.atkPct || 0) + pct / 100) + (s.atkAdd || 0) * (1 + (sl.cfg?.cubeHpPct || 0) / 100) + buffSum(sl, 'atkFlat', f));
 }
 
 /* 관통 특화 (무기 자체 또는 스킬 버프). 사격 한 번에 한 번 정해 엄폐 판정과 관통 대미지 ▲ 가 같이 쓴다. */
@@ -631,9 +634,11 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
           if (!item.only) t.hp += Math.max(0, maxHpOf(t, f) - before);
           break;
         }
-        case 'maxHpCaster': {
+        case 'maxHpCaster': case 'maxHpCasterFinal': {
           const before = maxHpOf(t, f);
-          pushBuff(t, 'maxHpFlat', (caster.stats.hp * value) / 100, until, key && `${caster.rid}:${key}`, 1);
+          /* '시전자 기준' 은 시전자 기본 최대 체력, '시전자의 최종 최대 체력 비례' 는 버프·큐브가 들어간 최대 체력 */
+          const baseHp = item.kind === 'maxHpCasterFinal' ? maxHpOf(caster, f) : caster.stats.hp;
+          pushBuff(t, 'maxHpFlat', (baseHp * value) / 100, until, key && `${caster.rid}:${key}`, 1);
           /* perState: 받는 쪽 상태 중첩 수만큼 (솔린 : 프로스트 티켓 티켓 수) */
           if (item.perState) (t.buffs.find(x => key && x.key === `${caster.rid}:${key}`) || t.buffs.at(-1)).perState = item.perState;
           if (!item.only) t.hp += Math.max(0, maxHpOf(t, f) - before);
@@ -785,6 +790,12 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
           if (item.shots) { const b = t.buffs.find(x => x.key === `${caster.rid}:${key}`) || t.buffs[t.buffs.length - 1]; b.shotsLeft = Math.round(atSkill(item.shots, skills, skillKey)); }
           break;
         case 'chargeImmune': t.chargeImmuneUntil = Math.max(t.chargeImmuneUntil ?? -1, until); break;
+        /* 시전자 기준 차지 속도 N% ▲: 시전자의 지금 차지 프레임 x N% 를 받는 니케의 차지에서 뺀다 (리버렐리오·앨리스 S1) */
+        case 'chargeCaster': {
+          const own = caster.st?.chargeNow?.() || caster.d.charge || 0;
+          pushBuff(t, 'chargeCasterF', own * value / 100, until, key && `${caster.rid}:${key}`);
+          break;
+        }
         case 'hpCost':
           /* 현재 체력 N% ▼ - 자기 체력을 깎지만 이것으로 쓰러지지는 않는다 */
           t.hp = Math.max(1, t.hp - maxHpOf(t, f) * value / 100);
@@ -808,8 +819,8 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
           break;
         }
         case 'healStore':
-          /* 초과 받는 체력 회복량 저장 (시전자 최대 체력 N% 까지) - 넘친 회복을 보호막처럼 쌓는다 */
-          t.store = { cap: maxHpOf(caster, f) * value / 100, until };
+          /* 초과 받는 체력 회복량 저장 ('시전자 기준 최대 체력 N% 까지' = 시전자 기본 최대 체력) - 넘친 회복을 보호막처럼 쌓는다 */
+          t.store = { cap: caster.stats.hp * value / 100, until };
           break;
         case 'revive':
           /* 전투불능 아군 부활 - 체력 N% 로 다시 싸우고 사격을 새로 시작한다 */
@@ -837,18 +848,18 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
           break;
         }
         case 'hot':
-          t.hots.push({ amount: (caster.stats.hp * value) / 100 * healGiven(caster, f), next: f + DOT_INTERVAL, until, by: caster });
+          t.hots.push({ amount: (maxHpOf(caster, f) * value) / 100 * healGiven(caster, f), next: f + DOT_INTERVAL, until, by: caster });
           break;
         case 'shield':
           /* shieldUp: 다음 보호막 체력 ▲ (델타 : 닌자 시프 버스트) */
-          t.shield = Math.max(t.shield, (caster.stats.hp * value) / 100 * (1 + buffSum(t, 'shieldUp', f) / 100));
+          t.shield = Math.max(t.shield, (maxHpOf(caster, f) * value) / 100 * (1 + buffSum(t, 'shieldUp', f) / 100));
           t.buffs = t.buffs.filter(b => b.kind !== 'shieldUp');   // '다음 보호막' 은 한 번 쓰면 끝난다
           t.shieldUntil = Math.max(t.shieldUntil, until);
           t.shieldedAt = f;
           break;
         case 'sharedShield': {
           const own = side.slots.includes(t) ? side : foe;
-          own.shared = Math.max(own.shared, (caster.stats.hp * value) / 100);
+          own.shared = Math.max(own.shared, (maxHpOf(caster, f) * value) / 100);
           own.sharedUntil = Math.max(own.sharedUntil, until);
           for (const x of own.slots) if (x?.alive) x.shieldedAt = f;
           break;
@@ -1305,14 +1316,17 @@ function runTimerSlots(side, foe, f, opts) {
     if (sl.d.chain) chainStrike(sl, side, foe, f, opts);
     if (inMode(sl, f) && sl.d.mode.chargeFrames && sl.modeNext != null && f >= sl.modeNext) {
       fireShot(sl, null, side, foe, f, opts);
-      /* 무기 변경 탄창이 정해져 있으면(은화 : 택티컬 업 1발) 다 쏠 때마다 재장전한다 */
-      sl.modeShots = (sl.modeShots || 0) + 1;
       const m = sl.d.mode;
       /* 유지 시간이 발 수인 무기 변경 (길티 : 마이티 바니 '유지 시간 : 1발', E.H. 사제 탄창 개수) */
       const shotsMax = m.shots ?? (m.shotsState ? sl.modeShotMax : null);
       if (shotsMax != null && ++sl.modeShotCount >= shotsMax) sl.modeUntil = f;
-      const reload = m.ammo && sl.modeShots % m.ammo === 0 ? Math.max(1, Math.round(sl.d.reload * FPS * (1 - ((sl.cfg.reloadPct || 0) + buffSum(sl, 'reloadSpd', f)) / 100))) : 0;
-      sl.modeNext = f + modeCharge(sl) + RECOVER + reload;
+      /* 무기 변경 탄창이 정해져 있으면(은화 : 택티컬 업 1발) 다 쏠 때마다 재장전하고, 재장전 시점의 최대 장탄으로 다시 채운다 */
+      let reload = 0;
+      if (sl.modeAmmo != null && --sl.modeAmmo <= 0) {
+        reload = Math.max(1, Math.round(sl.d.reload * FPS * (1 - ((sl.cfg.reloadPct || 0) + buffSum(sl, 'reloadSpd', f)) / 100)));
+        sl.modeAmmo = modeMagazine(sl, m.ammo, f);
+      }
+      sl.modeNext = f + modeCharge(sl, f) + RECOVER + reload;
     }
     for (const p of sl.procs) {
       if (p.on === 'start' && f === 0) fireProc(sl, p, side, foe, f, opts);
@@ -1403,23 +1417,42 @@ function runTimerSlots(side, foe, f, opts) {
   }
 }
 
-/* 무기 변경 차지 프레임. chargeState 가 있으면 그 상태 중첩 별 고정값 (맥스웰 : 오디너리 미케닉 과전류 단계별 차지 시간) */
-function modeCharge(sl) {
+/* 무기 변경 차지 프레임. 원문에 '고정' 이 없으면 일반 사격과 같이 차지 속도(옵션·큐브·버프)·차지 시간 ▼·시전자 기준 차지 속도를 받는다.
+   fixedCharge: '차지 시간 N초로 고정', chargeState: 상태 중첩 별 고정값 (맥스웰 : 오디너리 미케닉 과전류 단계별 차지 시간) */
+function modeCharge(sl, f) {
   const m = sl.d.mode;
-  if (!m.chargeState) return m.chargeFrames;
-  const k = sl.state[m.chargeState]?.stacks || 0;
-  let fr = m.chargeFrames;
-  for (const [min, v] of m.chargeSteps) if (k >= min) fr = v;
-  return fr;
+  if (m.chargeState) {
+    const k = sl.state[m.chargeState]?.stacks || 0;
+    let fr = m.chargeFrames;
+    for (const [min, v] of m.chargeSteps) if (k >= min) fr = v;
+    return fr;
+  }
+  if (m.fixedCharge) return m.chargeFrames;
+  const on = kind => sl.buffs.filter(b => b.kind === kind && b.until >= f).map(b => b.value);
+  const fix = on('chargeFix');
+  if (fix.length) return Math.round(fix[fix.length - 1] * FPS);
+  const immune = sl.chargeImmuneUntil >= f;
+  const all = [...(sl.cfg.chargeValues || []), ...on('chargeSpd').filter(v => v < 0 || !immune)];
+  const base = m.chargeFrames;
+  return Math.max(1, (base - chargeCut(sumChargeSpeed(all)) * base / FPS) * (1 + slowOf(all) / 100)
+    + Math.round(on('chargeTime').reduce((x, y) => x + y, 0) * FPS) - (immune ? 0 : on('chargeCasterF').reduce((x, y) => x + y, 0)));
 }
+
+/* 무기 변경 최대 장탄 - 원문 장탄 수에 최대 장탄 수 ▲·▼ (옵션·큐브·소장품·버프) 를 일반 무기와 같은 방식으로 더한다 */
+/* ammoMax(영상에서 읽은 일반 무기 최대 장탄)는 무기 변경 탄창이 아니라서 쓰지 않는다 */
+const modeMagazine = (sl, base, f) => base > 0 ? magazine(base, {
+  ...sl.cfg, ammoMax: null, ammoParts: [...(sl.cfg.ammoParts || (sl.cfg.ammoPct ? [sl.cfg.ammoPct] : [])), ...sl.buffs.filter(b => b.kind === 'ammoPct' && b.until >= f).map(b => b.value)] })
+  + buffSum(sl, 'ammoFlat', f) : 0;
 
 /* manual: 버스트가 아닌 modeStart 효과로만 시작하는 무기 변경 */
 function startMode(caster, f) {
   const m = caster.d.mode;
   caster.modeUntil = f + Math.round(atSkill(m.dur, caster.cfg.skills, m.skill) * FPS);
-  caster.modeNext = m.chargeFrames ? f + modeCharge(caster) : null;
+  caster.modeNext = m.chargeFrames ? f + modeCharge(caster, f) : null;
   caster.modeShotCount = 0;
-  caster.modeShotMax = m.shotsState ? (caster.state[m.shotsState]?.stacks || 0) : null;
+  caster.modeAmmo = m.ammo ? modeMagazine(caster, m.ammo, f) : null;
+  /* E.H. '최대 장탄 수 : 1발 X 사제 탄창 개수' - 다 쏘면 무기 변경이 끝난다 */
+  caster.modeShotMax = m.shotsState ? modeMagazine(caster, caster.state[m.shotsState]?.stacks || 0, f) : null;
   if (caster.modeShotMax === 0) caster.modeUntil = f - 1;
 }
 
