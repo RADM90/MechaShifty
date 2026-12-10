@@ -1,51 +1,58 @@
 /* 아레나 버스트 타이밍 시뮬레이터 (Draft, 화면 없음). 니케마다 프레임별 충전 이벤트를 만들어 팀 게이지가 100 에 닿는 프레임과 버스트 체인을 구한다.
-   60프레임 기준이며 1RL 은 76프레임이다. 발당 충전량·탄창·재장전·차지 시간은 CDN(data/arena.json) 값이고, 공격 간격·착탄 지연·체인 간격은 영상 실측값이다. */
+   아레나는 30FPS 로 돌아가므로(AR 6f·SG 42f·MG 상한 2f·차지 단축 2f 단위, 60fps 영상 기준) 1프레임 = 1/30초다. 소수 프레임은 다음 정수 프레임으로 올린다.
+   발당 충전량·탄창·재장전·차지 시간은 CDN(data/arena.json) 값이고, 공격 간격·착탄 지연·체인 간격은 영상 실측값이다(주석의 숫자는 60fps 영상 프레임). */
 
-export const FPS = 60;
-export const RL_FRAMES = 76;
-export const HORIZON = 900;
+export const FPS = 30;
+/* 초 → 프레임, 60fps 영상 프레임 → 프레임 (소수는 올림, 부동소수 오차 1e-9 는 뺀다) */
+export const ceilF = x => Math.ceil(x - 1e-9);
+export const secF = s => ceilF(s * FPS);
+export const fromVideo = f60 => ceilF(f60 * FPS / 60);
+export const RL_FRAMES = 38;
+export const HORIZON = 450;
 
 /* 게이지 100 → 1버스트는 게이지 가득 섬광부터 1단계 사용까지의 최빈값(25f, 53건 중 47건이 23~26f)이다.
    다음 버스트까지는 컷신을 끈 영상의 HUD 단계 전환 간격(31~33f)이다. */
-const FIRST_BURST_DELAY = 25;   // 게이지 100 → 1버스트
-const NEXT_BURST_DELAY = 32;    // 다음 버스트까지
-export const FULL_BURST_DELAY = 6;   // 3버스트 → 풀 버스트 시작 (새 UI 영상의 단계 카운트다운 실측)
+export const FIRST_BURST_DELAY = 13;   // 게이지 100 → 1버스트 (영상 25f, nikke-synergy 0.433초)
+export const NEXT_BURST_DELAY = 16;    // 다음 버스트까지 (영상 32f)
+export const FULL_BURST_DELAY = 3;   // 3버스트 → 풀 버스트 시작 (새 UI 영상의 단계 카운트다운 실측 6f)
 /* 전투 시작 → 첫 사격. 영상에서 전투 시작 효과 뒤 11f 동안 사격이 없고, 12f 에 총구 섬광·대미지 숫자·탄 수 감소가 함께 뜬다(MG·AR·SMG·SG 첫 탄 11-13f, 82건). */
-export const START_DELAY = 12;
+export const START_DELAY = 6;
 /* RL·SR 풀 차지 사격 → 다음 차지 시작 (사용자 로스터로 차지 시간을 아는 영상의 탄 수 감소 간격 실측). 이 동안 숨지 않는다. 무기 변경 모드 사격도 같은 값을 쓴다. */
-export const RECOVER = 12;
+export const RECOVER = 6;
 
-/* 무기별 실제 공격 간격 (프레임). 표기 연사 속도보다 약간 길다. */
-const AUTO_INTERVAL = { 720: 6, 1440: 4, 90: 42 };
-const autoInterval = rof => AUTO_INTERVAL[rof] ?? Math.ceil(FPS * 60 / rof) + 1;
+/* 무기별 실제 공격 간격 (프레임, 영상 AR 6f·SMG 4f·SG 42f). 표기 연사 속도보다 약간 길다. */
+const AUTO_INTERVAL = { 720: 3, 1440: 2, 90: 21 };
+const autoInterval = rof => AUTO_INTERVAL[rof] ?? fromVideo(Math.ceil(3600 / rof) + 1);
 
-/* 차지 속도 % → 단축 프레임. */
-const CHARGE_CUTS = [[44, 28], [41, 26], [38, 24], [35, 22], [31, 20], [28, 18], [25, 16],
-  [21, 14], [18, 12], [15, 10], [11, 8], [8, 6], [5, 4], [2, 2]];
-
-export function chargeCut(pct) {
-  const p = Math.floor(pct);
-  /* 표(44%)를 넘으면 같은 기울기(약 0.64프레임/%)로 늘린다 - 레드 후드 무기 변경 100.8% 등 */
-  if (p > 44) return 28 + Math.round((p - 44) * 0.64);
-  const row = CHARGE_CUTS.find(([from]) => p >= from);
-  return row ? row[1] : 0;
+/* 차지 시간 (2026-12-11 사용자 지시, 사격장 HUD 차지 배율 증가량 실측 2차 보고서의 H4 모델).
+   같은 수치의 차지 속도 ▲ 끼리 묶고, 묶음마다 '기본 차지 초 x 묶음 합 %' 를 0.01초 단위로 반올림해 기본 차지에서 뺀다.
+   차지는 30FPS 한 프레임에 33ms(round(1000/30)) 씩 쌓이므로 프레임 = ceil(차지 ms / 33) 이다 (1초 31프레임, 리버렐리오 1.3초 40프레임). */
+export const CHARGE_TICK_MS = Math.round(1000 / FPS);
+/* 엔진 프레임 -> ms (데이터 차지는 초 x 30: 1초 30, 1.5초 45, 0.3초 9) */
+export const framesToMs = f => Math.round(f * 1000 / FPS);
+export const chargeTicks = ms => Math.max(1, Math.ceil(ms / CHARGE_TICK_MS - 1e-9));
+/* 차지 단축 ms. 값은 basis point 정수로 묶어 반올림 경계가 부동소수 오차로 흔들리지 않게 한다. 100% 이상이면 차지 없이 쏜다(최소 1프레임). */
+export function chargeCutMs(values, baseMs) {
+  const groups = new Map();
+  for (const v of values) if (v > 0) { const bp = Math.round(v * 100); groups.set(bp, (groups.get(bp) || 0) + 1); }
+  let cut = 0;
+  for (const [bp, n] of groups) cut += Math.floor((baseMs * bp * n + 50000) / 100000) * 10;
+  return Math.min(cut, baseMs);
 }
+/* 시전자 기준 차지 속도: 시전자 차지 ms x N% 를 0.01초 단위로 반올림한 ms (반올림은 옵션 묶음과 같게 둔 가정) */
+export const casterCutMs = (ownMs, pct) => Math.round(ownMs * pct / 1000) * 10;
 
 /* 차지 속도 ▼ 합(음수) - 차지 시간이 그 비율만큼 늘어난다 (에이다 특수 개조 300% ▼) */
 export const slowOf = values => values.reduce((s, v) => s + (v < 0 ? -v : 0), 0);
 
-/* 같은 수치끼리 묶어 합한 뒤 반올림해 더한다 - 옵션 여러 줄을 게임이 합치는 방식으로 측정된 규칙. */
+/* 차지 속도 ▲ 합 (화면 표시용): 옵션·큐브·버프의 실제 값을 반올림 없이 모두 더한다. 차지 계산은 chargeCutMs 가 묶음별로 한다. */
 export function sumChargeSpeed(values) {
-  const groups = new Map();
-  for (const v of values) if (v > 0) groups.set(v, (groups.get(v) || 0) + v);
-  let sum = 0;
-  for (const g of groups.values()) sum += Math.round(g);
-  return sum;
+  return values.reduce((t, v) => t + (v > 0 ? v : 0), 0);
 }
 
-/* 로켓이 맞기까지의 지연 (쏘는 RL 의 자리). 공격·방어 공통으로 P1~P3 이 P4·P5 보다 2프레임 늦다. */
+/* 로켓이 맞기까지의 지연 (쏘는 RL 의 자리, 영상 16f·14f). 공격·방어 공통으로 P1~P3 이 P4·P5 보다 늦다. */
 export function landDelay(pos) {
-  return pos <= 2 ? 16 : 14;
+  return pos <= 2 ? 8 : 7;
 }
 
 /* 폭발 반경 → 로켓 1발의 타격 단위 (명중 대상 수 x 2). */
@@ -102,7 +109,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
   const buf = [];
   const add = (f, units, flat = 0, bullets = 0, phase = 0) => {
     if (f > horizon) return null;
-    const e = { f: Math.round(f), gain: units * unit + flat, units, bullets, phase, seq: seq++ };
+    const e = { f: ceilF(f), gain: units * unit + flat, units, bullets, phase, seq: seq++ };
     buf.push(e);
     return e;
   };
@@ -112,7 +119,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     : live ? magazine(n.ammo, { ...cfg, ammoParts: [...(cfg.ammoParts || (cfg.ammoPct ? [cfg.ammoPct] : [])), ...(live.ammoParts?.() || [])] }) + (live.ammoFlat?.() || 0)
     : magazine(n.ammo, cfg);
   /* 재장전 속도 합이 100% 를 넘으면 즉시 재장전으로 본다 (최소 1프레임) */
-  const reloadNow = () => Math.max(1, Math.round(n.reload * FPS * (1 - ((cfg.reloadPct || 0) + (live?.reload?.() || 0)) / 100)));
+  const reloadNow = () => Math.max(1, ceilF(n.reload * FPS * (1 - ((cfg.reloadPct || 0) + (live?.reload?.() || 0)) / 100)));
   /* 엄폐 모션 (진단용 cfg.coverMotion = {pre, post, shift}): 엄폐마다 들어가는 모션 post f 와 나오는 모션 pre f 를 엄폐 구간에 붙인다 */
   const CM = cfg.coverMotion;
   const motion = CM ? (CM.pre || 0) + (CM.post || 0) : 0;
@@ -125,32 +132,33 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
   yield* flush();
 
   if (n.weapon === 'MG') {
-    /* 사격장 영상 3개로 확인한 연사 공식: 표기 시작 연사에서 발마다 빨라지고, 프레임당 1발이 상한이다.
+    /* 연사 공식: 표기 시작 연사에서 발마다 빨라지고, 프레임당 1발이 상한이다(30FPS 라 초당 30발, 아레나 영상 2f 1발).
        탄창을 비우면 재장전한 뒤 예열부터 다시 한다. */
     const mult = rule.hits || 1;
     let f = start, rpm = n.rof0, fired = 0;
     st.ammo = ammoMaxNow();
     while (f <= horizon) {
-      st.t = Math.round(f);
+      st.t = ceilF(f);
       yield WAIT;
       add(f, mult, 0, 1);
       st.ammo -= spend(1);
       /* 탄충 큐브: 10발 사격마다 탄환 N발 충전 (N = 큐브 수치, 큐브 레벨에 따라 1·2·3발) */
       if (cfg.bastion && ++fired % BASTION_EVERY === 0) st.ammo += cfg.bastion;
       yield* flush();
-      st.t = Math.round(f) + 1;
+      st.t = ceilF(f) + 1;
       yield WAIT;
       if (st.ammo <= 0) {
         const reloadFrames = reloadNow();
         st.ammo = ammoMaxNow();
         rpm = n.rof0;
-        yield { cover: [Math.round(f) + 1, Math.round(f + reloadFrames) + motion] };
+        yield { cover: [ceilF(f) + 1, ceilF(f + reloadFrames) + motion] };
         f += reloadFrames + motionShift;
       } else {
         st.ammo = Math.min(st.ammo, ammoMaxNow());
-        f += Math.max(FPS * 60 / rpm, 1);
-        /* 머신건 예열 속도 ▲/▼ 는 발마다 오르는 연사 폭을 바꾼다 */
+        /* 발마다 연사를 먼저 올리고 그 연사의 간격을 프레임으로 올린다. 아레나 MG 약 45건의 n발째 영상 프레임 0, 23, 37, 49, 56, 64, 71, 78, 82, 86, 90 과 맞는다.
+           머신건 예열 속도 ▲/▼ 는 발마다 오르는 연사 폭을 바꾼다 */
         rpm = Math.min(n.rof, rpm + n.rofStep * Math.max(0, 1 + (live?.warm?.() || 0) / 100));
+        f += Math.max(ceilF(FPS * 60 / rpm), 1);
       }
     }
     return;
@@ -159,20 +167,18 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
   const speeds = cfg.chargeValues || [];
   const charged = n.charge > 0 || rule.first != null;
   const baseCharge = rule.baseCharge ?? n.charge;
-  /* 단축표는 차지 1초(60f) 기준이라 무기 자신의 차지 시간에 비례해 늘리고 줄인다 (리버렐리오 90f 차속 13.3% 첫 사격 실측 78f, 홍련 : 흑영 18f) */
-  const chargeScale = rule.chargeScale ?? (baseCharge > 0 ? baseCharge / FPS : 1);
-  const chargeFrames = extra => {
-    const fix = live?.chargeFix?.();
-    if (fix != null) return fix;
-    if (rule.fixedCharge) return baseCharge;
+  /* 단축량은 무기 자신의 차지 시간으로 계산한다. 차지 시간 ▲·▼(초)와 시전자 기준 차지 속도(chargeCasterMs)도 ms 로 더하고 뺀다. */
+  const baseMs = framesToMs(baseCharge);
+  const chargeMsOf = extra => {
     const all = [...speeds, ...extra, ...liveCharge()];
-    const cut = chargeCut(sumChargeSpeed(all));
-    /* chargeCasterF: 시전자 기준 차지 속도 (시전자 차지 프레임 x N%) 를 프레임으로 뺀다 */
-    return Math.max(1, (baseCharge - cut * chargeScale) * (1 + slowOf(all) / 100) + Math.round((live?.chargeTime?.() || 0) * FPS)
-      - (live?.chargeCasterF?.() || 0));
+    return Math.max(0, (baseMs - chargeCutMs(all, baseMs)) * (1 + slowOf(all) / 100) + (live?.chargeTime?.() || 0) * 1000
+      - (live?.chargeCasterMs?.() || 0));
   };
-  /* 이 니케의 지금 차지 프레임 - 시전자 기준 차지 속도 버프를 줄 때 시전자 쪽에서 읽는다 */
-  if (st) st.chargeNow = () => (charged ? chargeFrames([]) : 0);
+  /* 차지 시간 고정(아니스 : 스타 버스트 0.7초 등)은 지금처럼 초 x 30 을 올린 프레임이다(33ms 단위 적용 여부 미확인) */
+  const fixedNow = () => live?.chargeFix?.() ?? (rule.fixedCharge ? baseCharge : null);
+  const chargeFrames = extra => fixedNow() ?? chargeTicks(chargeMsOf(extra));
+  /* 이 니케의 지금 차지 ms - 시전자 기준 차지 속도 버프를 줄 때 시전자 쪽에서 읽는다 */
+  if (st) st.chargeNowMs = () => (!charged ? 0 : fixedNow() != null ? framesToMs(fixedNow()) : chargeMsOf([]));
   /* 연속 차지 사격 니케(연사 속도 rof > 60)는 쏘고 바로 다음 차지에 들어간다 */
   const recover = rule.recover ?? ((n.rof ?? 60) > 60 ? 0 : RECOVER);
   const land = cfg.noLand ? 0
@@ -196,7 +202,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
   };
 
   while (t + land <= horizon) {
-    st.t = Math.floor(t);
+    st.t = ceilF(t);
     yield WAIT;
     shots += 1;
     /* 펠릿 개수 ▲ (샷건) - 타격 단위와 대미지가 펠릿 수에 비례한다 */
@@ -238,7 +244,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
       fired += used;
     }
     if (st.ammo <= 0 && lastShot) lastShot.last = true;
-    if (st.ammo <= 0 && rule.lastBullet) add(t + land + 12, rule.lastBullet);
+    if (st.ammo <= 0 && rule.lastBullet) add(t + land + fromVideo(12), rule.lastBullet);
 
     if (rule.stream && shots >= rule.stream.after) {
       const s = rule.stream;
@@ -258,7 +264,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
       /* 연사를 다 쏘면 남은 탄환이 제거되어 재장전하고, 예열(차지 속도 중첩)부터 다시 쌓는다 (라플라스 : 얼티밋 히어로 S1) */
       const end = t + land + rule.stream.every * magazine(rule.stream.count, cfg);
       const reload = reloadNow();
-      yield { cover: [Math.round(end) + 1, Math.round(end + reload) + motion] };
+      yield { cover: [ceilF(end) + 1, ceilF(end + reload) + motion] };
       t = end + reload + motionShift + chargeFrames([]);
       shots = 0;
       st.ammo = ammoMaxNow();
@@ -266,7 +272,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     }
 
     /* 다음 사격은 한 프레임 뒤에 정한다 - 이번 사격의 탄환 충전(스킬)이 먼저 들어가야 재장전 여부가 맞다 */
-    st.t = Math.floor(t) + 1;
+    st.t = ceilF(t) + 1;
     yield WAIT;
     const extra = [];
     if (rule.chargeAfterFirst) extra.push(atLevel(rule.chargeAfterFirst, cfg.skills));
@@ -279,10 +285,10 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     const measured = rule.rampGaps?.[shots - 1];
     /* 공격 속도 ▲ 는 차지 없는 무기의 공격 간격을 줄인다 */
     const fix = live?.chargeFix?.();
-    const next = !charged ? Math.max(1, Math.round(interval / (1 + (live?.rof?.() || 0) / 100)))
+    const next = !charged ? Math.max(1, ceilF(interval / (1 + (live?.rof?.() || 0) / 100)))
       : fix != null ? fix + (rule.cycle != null ? rule.cycle - baseCharge : recover)
       : measured != null
-        ? Math.max(1, measured - (chargeCut(sumChargeSpeed([...speeds, ...extra, ...liveCharge()])) - chargeCut(sumChargeSpeed(extra))) * chargeScale - (live?.chargeCasterF?.() || 0))
+        ? Math.max(1, measured - (chargeTicks(baseMs - chargeCutMs(extra, baseMs)) - chargeTicks(chargeMsOf(extra))))
         : (rule.cycle ?? (chargeFrames(extra) + recover));
 
     if (st.ammo <= 0) {
@@ -290,17 +296,17 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
       st.ammo = ammoMaxNow();
       /* 순환 사격은 마지막으로 쏜 발 뒤에 재장전한다 */
       const tail = rule.seqBullets ? seq0.at(-1)[0] : 0;
-      yield { cover: [Math.round(t + tail) + 1, Math.round(t + tail + reload) + motion] };
+      yield { cover: [ceilF(t + tail) + 1, ceilF(t + tail + reload) + motion] };
       t += tail + reload + motionShift;
       /* 차지 시간은 차지를 시작하는 프레임(재장전 끝)의 버프로 정한다 */
-      if (charged && Math.floor(t) > st.t) { st.t = Math.floor(t); yield WAIT; }
+      if (charged && ceilF(t) > st.t) { st.t = ceilF(t); yield WAIT; }
       t += charged ? chargeFrames(extra) : 0;
     } else {
       st.ammo = Math.min(st.ammo, ammoMaxNow());
       if (charged && fix == null && measured == null && rule.cycle == null) {
         /* 일반 차지 무기는 사격 뒤 recover 가 지나 차지를 시작하는 프레임의 버프로 차지 시간을 정한다 (풀 버스트 시작 직후 홍련 : 흑영 간격 32f 실측) */
         t += recover;
-        if (Math.floor(t) > st.t) { st.t = Math.floor(t); yield WAIT; }
+        if (ceilF(t) > st.t) { st.t = ceilF(t); yield WAIT; }
         t += chargeFrames(extra);
       } else t += next;
     }

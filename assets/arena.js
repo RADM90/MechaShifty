@@ -5,7 +5,7 @@ import { currentRoster, toInput } from './roster.js';
 import { buildTables, compute, adjustedLevel, arenaPenalty } from './cp.js';
 import { simulateBattle, COVER_BASE, COVER_DEF } from './arena-battle.js';
 import {
-  FPS, RL_FRAMES, HORIZON, chargeCut, sumChargeSpeed, simulateTeam, soloGainAt,
+  FPS, RL_FRAMES, HORIZON, chargeCutMs, chargeTicks, framesToMs, sumChargeSpeed, simulateTeam, soloGainAt,
   configFromRoster, blankConfig, hasTreasureRule, FULL_BURST_DELAY,
 } from './arena-sim.js';
 import { PRESETS, presetEntry, applyOverrides, migrateOverride } from './arena-spec.js';
@@ -309,7 +309,13 @@ const diffText = d => {
   return sign + (st.unit === 'sec' ? secText(a) : frameText(a));
 };
 const nikkeName = rid => ctx.nameOf(ctx.byRid.get(rid)) || rid;
-const cutText = pct => { const c = chargeCut(pct); return c ? `−${c}f` : '0f'; };
+/* 차지 속도 합 % 와 그만큼 줄어든 차지 프레임 (엔진과 같이 같은 수치끼리 묶어 0.01초 단위로 줄이고 33ms 단위로 올린다) */
+const pctText = v => `${Math.round(v * 100) / 100}%`;
+const cutText = (values, base) => {
+  const ms = framesToMs(base);
+  const c = chargeTicks(ms) - chargeTicks(ms - chargeCutMs(values, ms));
+  return c ? `−${c}f` : '0f';
+};
 
 function verdict(me, foe) {
   const a = me.fullBurst, b = foe.fullBurst;
@@ -575,7 +581,7 @@ function specCells(who, match, pos, rid, tr) {
   if (who === 'me') {
     const cfg = myConfig(rid);
     const sum = sumChargeSpeed(cfg.chargeValues);
-    charge.textContent = base ? `${sum}% · ${cutText(sum)}` : '-';
+    charge.textContent = base ? `${pctText(sum)} · ${cutText(cfg.chargeValues, base)}` : '-';
     const e = rosterMap?.get(rid);
     skill.textContent = e ? skillText(e.skills) : '-';
     const tid = e?.arena_cube?.tid;
@@ -592,11 +598,10 @@ function specCells(who, match, pos, rid, tr) {
     const input = el('input', 'ar-num');
     input.type = 'number';
     input.min = 0; input.max = 60; input.step = 0.1;
-    input.value = ov.charge ?? presetCharge(rid);
+    input.value = ov.charge ?? Math.round(presetCharge(rid) * 100) / 100;
     input.setAttribute('aria-label', t('ar.colCharge'));
     input.onchange = () => set({ charge: clamp(Number(input.value) || 0, 0, 60) });
-    const total = sumChargeSpeed(foeConfig(st.mode, match, pos, rid).chargeValues);
-    charge.append(input, document.createTextNode(` · ${cutText(total)}`));
+    charge.append(input, document.createTextNode(` · ${cutText(foeConfig(st.mode, match, pos, rid).chargeValues, base)}`));
   } else charge.textContent = '-';
 
   for (const k of ['s1', 's2', 'burst']) {
@@ -736,7 +741,7 @@ const C = { w: 1000, h: 396, l: 52, r: 18, t: 84, b: 42 };
 function chartDomain(sim) {
   const last = Math.max(sim.me.fullBurst ?? 0, sim.foe.fullBurst ?? 0, sim.me.full ?? 0, sim.foe.full ?? 0,
     ...sim.me.deaths.map(d => d.f), ...sim.foe.deaths.map(d => d.f));
-  return Math.min(HORIZON, Math.max(RL_FRAMES * 3, Math.ceil((last + 30) / RL_FRAMES) * RL_FRAMES));
+  return Math.min(HORIZON, Math.max(RL_FRAMES * 3, Math.ceil((last + FPS / 2) / RL_FRAMES) * RL_FRAMES));
 }
 
 function gaugePath(gauge, xOf, yOf, maxF) {

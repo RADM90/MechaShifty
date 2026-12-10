@@ -2,13 +2,11 @@
    대미지 = (공격력 - 방어력) x 무기 배율 x 차지 배율 x (1 + 크리티컬 기댓값 + 풀 버스트 50%) x 코드 상성 x 버프 (오버킬 포함 기록).
    다루지 않는 것: 재사용 시간 감소, 첫 풀 버스트 이후 사이클, 전투 중에만 바뀌는 차지 속도·장탄·재장전, 명중률, 별도 자원 체계. */
 
-import { burstChain, hitPositions, shotStream, WAIT, ruleOf, magazine, chargeCut, sumChargeSpeed, slowOf, HORIZON, FULL_BURST_DELAY, START_DELAY, RECOVER } from './arena-sim.js';
+import { burstChain, hitPositions, shotStream, WAIT, ruleOf, magazine, chargeCutMs, chargeTicks, framesToMs, casterCutMs, slowOf, HORIZON, FULL_BURST_DELAY, START_DELAY, RECOVER,
+  FPS, ceilF, secF, FIRST_BURST_DELAY, NEXT_BURST_DELAY } from './arena-sim.js';
 
-/* 첫 버스트는 컷신 영상, 다음 버스트 간격은 컷신 끈 영상의 HUD 로 잰 값이다 (arena-sim.js 설명 참고). */
-const FIRST_BURST_DELAY = 25;
-const NEXT_BURST_DELAY = 32;
-const FULL_BURST_FRAMES = 600;
-const FPS = 60;
+/* 버스트 지연은 arena-sim.js 상수(30FPS 프레임)를 쓴다. 풀 버스트는 10초. */
+const FULL_BURST_FRAMES = secF(10);
 /* 챔피언 아레나(400레벨) 엄폐물. 다른 레벨은 호출하는 쪽이 stats.coverBase, stats.coverDef 로 넘긴다. */
 export const COVER_BASE = 1500000;
 export const COVER_DEF = 24428;
@@ -19,7 +17,7 @@ const ELEMENT_BONUS = 0.1;
 
 const lvOf = (rule, skills) => (rule ? rule.values[(skills?.[rule.skill] ?? 10) - 1] ?? 0 : 0);
 const atSkill = (arr, skills, key = 'burst') => (arr ? arr[(skills?.[key] ?? 10) - 1] ?? 0 : 0);
-const DOT_INTERVAL = 60;
+const DOT_INTERVAL = FPS;
 
 /* 애장품 스킬 교체 (build_arena.py 의 fav). phase 1·2·3 은 애장품 0·1·2 단계에서 바뀐다.
    cfg.treasureLevel 이 없으면 최고 단계(2)로 본다. 바뀐 스킬의 procs 만 갈아끼우고, 버스트가 바뀌면 burst·mode 도 바꾼다. */
@@ -84,9 +82,9 @@ function makeSide(data, input, horizon, opts) {
     const live = {
       /* 차지 속도 증가 효과 면역(리버렐리오)이면 양수 버프는 받지 않는다 */
       charge: () => vals('chargeSpd').filter(v => v < 0 || !(sl.chargeImmuneUntil >= sl.st.now)),
-      chargeFix: () => { const v = vals('chargeFix'); return v.length ? Math.round(v[v.length - 1] * FPS) : null; },
-      /* 시전자 기준 차지 속도로 줄어드는 프레임 합. 차지 속도 증가 효과 면역이면 받지 않는다 */
-      chargeCasterF: () => (sl.chargeImmuneUntil >= sl.st.now ? 0 : vals('chargeCasterF').reduce((x, y) => x + y, 0)),
+      chargeFix: () => { const v = vals('chargeFix'); return v.length ? secF(v[v.length - 1]) : null; },
+      /* 시전자 기준 차지 속도로 줄어드는 ms 합. 차지 속도 증가 효과 면역이면 받지 않는다 */
+      chargeCasterMs: () => (sl.chargeImmuneUntil >= sl.st.now ? 0 : vals('chargeCasterMs').reduce((x, y) => x + y, 0)),
       warm: () => vals('warmUp').reduce((x, y) => x + y, 0),
       pelletFix: () => { const v = vals('pelletFix'); return v.length ? v[v.length - 1] : null; },
       /* 장탄 수 무한: 무기 변경 효과 또는 버프 (그레이브 미래 예지) */
@@ -220,7 +218,7 @@ function logSkill(side, sl, f, skill, src, items = [], extra = {}) {
     fx.add(fxOf(item.kind));
     if (item.kind !== 'damage' && item.kind !== 'heal') dur = Math.max(dur, atSkill(item.dur, skills, skill) * FPS);
   }
-  const until = extra.until ?? (dur > 0 ? f + Math.round(dur) : null);
+  const until = extra.until ?? (dur > 0 ? f + ceilF(dur) : null);
   side.events.push({ f, pos: sl.pos, skill: key, src, fx: [...fx], until });
 }
 
@@ -566,7 +564,7 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
     const value = (item.v ? atSkill(item.v, skills, skillKey) : 1) * (item.scaleState ? (caster.state[item.scaleState]?.stacks || 0) : 1)
       * (item.boost ? 1 + buffSum(caster, item.boost, f) / 100 : 1);
     /* durState: 유지 시간 X 시전자 상태 중첩 수 (레이블 '{N}초 X 망상 파괴 횟수만큼 유지') */
-    const until = f + Math.round(atSkill(item.dur, skills, skillKey) * FPS * (item.durState ? (caster.state[item.durState]?.stacks || 0) : 1));
+    const until = f + ceilF(atSkill(item.dur, skills, skillKey) * FPS * (item.durState ? (caster.state[item.durState]?.stacks || 0) : 1));
     const key = keyBase ? `${keyBase}:${i}` : null;
     if (item.when && !condOk(caster, item.when, f, side)) return;
     buffTag = item.tag || null;
@@ -590,8 +588,8 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
     }
     if (item.kind === 'fbExtend') {
       /* 풀 버스트 타임 지속 시간 ▲ (초) - 이미 시작했으면 늘리고, 아니면 다음 풀 버스트에 더한다. */
-      if (side.fullBurst != null && side.fbUntil >= f) side.fbUntil += Math.round(value * FPS);
-      else side.fbBonus = (side.fbBonus || 0) + Math.round(value * FPS);
+      if (side.fullBurst != null && side.fbUntil >= f) side.fbUntil += secF(value);
+      else side.fbBonus = (side.fbBonus || 0) + secF(value);
       return;
     }
     if (item.kind === 'share' || item.kind === 'shareWeighted') {
@@ -720,7 +718,7 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
           caster.bomb = { t, until, ratio: value, cap: atSkill(item.cap, skills, skillKey), sum: 0 };
           break;
         /* 이름 붙은 상태 유지 시간 N초 ▲ (프리카 앵콜 '퍼포먼스 유지시간 N초 ▲') */
-        case 'stateExtend': if (t.state[item.name]?.until >= f && Number.isFinite(t.state[item.name].until)) t.state[item.name].until += Math.round(value * FPS); break;
+        case 'stateExtend': if (t.state[item.name]?.until >= f && Number.isFinite(t.state[item.name].until)) t.state[item.name].until += secF(value); break;
         /* 보호막 체력 회복 (킬로): 시전자 최대 체력 비례로 지금 보호막을 채운다 */
         case 'shieldHeal': if (t.shield > 0 && t.shieldUntil >= f) t.shield += maxHpOf(caster, f) * value / 100; break;
         case 'ifak': t.ifak = { sum: 0, cap: effectiveAtk(caster, f) * value / 100 * (1 + buffSum(caster, 'ifakUp', f) / 100), until }; break;
@@ -740,8 +738,8 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
           /* 액티브 스킬 재사용 시간 N% ▼ - 남은 시간을 전체 재사용 시간의 N% 만큼 당긴다 */
           for (const q of t.procs) {
             if (!q.active || q.skill !== item.target || q.next == null) continue;
-            const full = Math.round(atSkill(q.every, t.cfg.skills, q.skill) * FPS);
-            q.next = Math.max(f + 1, q.next - Math.round(full * value / 100));
+            const full = secF(atSkill(q.every, t.cfg.skills, q.skill));
+            q.next = Math.max(f + 1, ceilF(q.next - full * value / 100));
           }
           break;
         case 'ammoDown': pushBuff(t, 'ammoPct', -value, until, key && `${caster.rid}:${key}`, atSkill(item.stack, skills, skillKey)); break;
@@ -767,7 +765,7 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
         /* 버스트 게이지 충전 속도 ▲: 충전 1회마다 시전자 기본 충전량의 N% 를 더한다 (아니스 : 스타 aura 와 같은 기준) */
         case 'gaugeSpd': pushBuff(t, 'gaugeFlat', caster.d.rate * value / 100, until, key && `${caster.rid}:${key}`); break;
         case 'burstCdDown': case 'burstCdUp':
-          if (t.burstReadyAt != null) t.burstReadyAt += (item.kind === 'burstCdUp' ? 1 : -1) * Math.round(value * FPS);
+          if (t.burstReadyAt != null) t.burstReadyAt += (item.kind === 'burstCdUp' ? 1 : -1) * secF(value);
           break;
         case 'stackDown':
           /* 중첩 가능 해로운 효과 중첩량 N개 ▼ */
@@ -790,10 +788,10 @@ function applyItemsInner(caster, targets, items, f, side, foe, opts, skillKey, k
           if (item.shots) { const b = t.buffs.find(x => x.key === `${caster.rid}:${key}`) || t.buffs[t.buffs.length - 1]; b.shotsLeft = Math.round(atSkill(item.shots, skills, skillKey)); }
           break;
         case 'chargeImmune': t.chargeImmuneUntil = Math.max(t.chargeImmuneUntil ?? -1, until); break;
-        /* 시전자 기준 차지 속도 N% ▲: 시전자의 지금 차지 프레임 x N% 를 받는 니케의 차지에서 뺀다 (리버렐리오·앨리스 S1) */
+        /* 시전자 기준 차지 속도 N% ▲: 시전자의 지금 차지 ms x N% 를 받는 니케의 차지에서 뺀다 (리버렐리오·앨리스 S1) */
         case 'chargeCaster': {
-          const own = caster.st?.chargeNow?.() || caster.d.charge || 0;
-          pushBuff(t, 'chargeCasterF', own * value / 100, until, key && `${caster.rid}:${key}`);
+          const own = caster.st?.chargeNowMs?.() || framesToMs(caster.d.charge || 0);
+          pushBuff(t, 'chargeCasterMs', casterCutMs(own, value), until, key && `${caster.rid}:${key}`);
           break;
         }
         case 'hpCost':
@@ -1059,7 +1057,7 @@ function fireProc(sl, p, side, foe, f, opts, shotTargets) {
   }
   if (!targets.length && p.needTarget) return;
   p.fired += 1;
-  if (p.cool) p.coolUntil = f + Math.round(atSkill(p.cool, sl.cfg.skills, p.skill) * FPS) - 1;
+  if (p.cool) p.coolUntil = f + secF(atSkill(p.cool, sl.cfg.skills, p.skill)) - 1;
   buffOwner = p.cond?.aliveOnly ? sl : null;
   hitProcNow = p.to === 'hit';
   try { applyItems(sl, targets, p.items, f, side, foe, opts, p.skill, `p${p.id}`, p.to === 'enemyN'); } finally { buffOwner = null; hitProcNow = false; }
@@ -1164,7 +1162,7 @@ function fireShot(sl, e, side, foe, f, opts, gain = 0) {
   for (const b of sl.buffs) if (b.shotsLeft > 0 && b.until >= f && --b.shotsLeft === 0) b.until = f;
   /* 최대 장탄을 다 쓰면 재장전이 끝나는 시점에 '재장전 완료 시' 가 터진다. */
   if (e?.last) {
-    sl.reloadAt = f + Math.max(1, Math.round(sl.d.reload * FPS * (1 - ((sl.cfg.reloadPct || 0) + buffSum(sl, 'reloadSpd', f)) / 100)));
+    sl.reloadAt = f + Math.max(1, ceilF(sl.d.reload * FPS * (1 - ((sl.cfg.reloadPct || 0) + buffSum(sl, 'reloadSpd', f)) / 100)));
     sl.aimReset = true;   // 재장전하면 다음 사격 때 대상을 처음부터 다시 고른다
   }
   for (const p of sl.procs) {
@@ -1240,7 +1238,7 @@ function pullChains(sl, side, foe, f) {
   for (const t of foe.slots) {
     if (!t?.alive || !t.chainStack) continue;
     t.dots.push({ att: sl, side, foe, pct: (atSkill(sl.d.chain.pull, skills) / 100) * t.chainStack,
-      next: f + DOT_INTERVAL, until: f + 600 });
+      next: f + DOT_INTERVAL, until: f + secF(10) });
     t.chainStack = 0;
   }
 }
@@ -1323,7 +1321,7 @@ function runTimerSlots(side, foe, f, opts) {
       /* 무기 변경 탄창이 정해져 있으면(은화 : 택티컬 업 1발) 다 쏠 때마다 재장전하고, 재장전 시점의 최대 장탄으로 다시 채운다 */
       let reload = 0;
       if (sl.modeAmmo != null && --sl.modeAmmo <= 0) {
-        reload = Math.max(1, Math.round(sl.d.reload * FPS * (1 - ((sl.cfg.reloadPct || 0) + buffSum(sl, 'reloadSpd', f)) / 100)));
+        reload = Math.max(1, ceilF(sl.d.reload * FPS * (1 - ((sl.cfg.reloadPct || 0) + buffSum(sl, 'reloadSpd', f)) / 100)));
         sl.modeAmmo = modeMagazine(sl, m.ammo, f);
       }
       sl.modeNext = f + modeCharge(sl, f) + RECOVER + reload;
@@ -1348,7 +1346,7 @@ function runTimerSlots(side, foe, f, opts) {
         }
       }
       /* 버스트 사용 N초 뒤 (아스카 : WILLE 섬멸 태세 종료 시 섬멸) */
-      else if (p.on === 'burstDelay' && sl.castAt != null && f === sl.castAt + Math.round(atSkill(p.delay, sl.cfg.skills, p.skill) * FPS)) fireProc(sl, p, side, foe, f, opts);
+      else if (p.on === 'burstDelay' && sl.castAt != null && f === sl.castAt + secF(atSkill(p.delay, sl.cfg.skills, p.skill))) fireProc(sl, p, side, foe, f, opts);
       else if (p.on === 'hpBelow') {
         /* 지켜보는 아군(watch: self | 대상 고르기 규칙) 중 체력 비율이 기준 이하인 첫 니케에게 */
         const thr = atSkill(p.below, sl.cfg.skills, p.skill);
@@ -1403,9 +1401,9 @@ function runTimerSlots(side, foe, f, opts) {
         if (p.on === 'periodicFb' && side.fbUntil < f) continue;
         /* activeCdDown: 액티브 스킬 재사용 시간 ▼ (아르카나 마법사 카드) */
         const cdCut = p.active ? Math.min(90, buffSum(sl, 'activeCdDown', f)) / 100 : 0;
-        const gap = Math.max(1, Math.round(atSkill(p.every, sl.cfg.skills, p.skill) * FPS * (1 - cdCut)));
+        const gap = Math.max(1, ceilF(atSkill(p.every, sl.cfg.skills, p.skill) * FPS * (1 - cdCut)));
         /* activeCdFlat: 재사용 시간 N초 ▼ 버프 동안 남은 대기에서 N초를 뺀다 (도로시 발현 '스킬 2 재사용 시간 18초 ▼') */
-        const cdFlat = p.active ? Math.min(gap - FPS, Math.round(buffSum(sl, 'activeCdFlat', f) * FPS)) : 0;
+        const cdFlat = p.active ? Math.min(gap - FPS, secF(buffSum(sl, 'activeCdFlat', f))) : 0;
         /* first0: 전투 시작에 한 번 터지고 그 뒤 주기마다 (엠마 환경 조성). 그 밖(액티브 스킬 포함)은 한 주기 뒤 첫 발동. */
         p.next ??= p.first0 ? f : f + gap;
         if (f >= p.next - Math.max(0, cdFlat)) {
@@ -1430,12 +1428,12 @@ function modeCharge(sl, f) {
   if (m.fixedCharge) return m.chargeFrames;
   const on = kind => sl.buffs.filter(b => b.kind === kind && b.until >= f).map(b => b.value);
   const fix = on('chargeFix');
-  if (fix.length) return Math.round(fix[fix.length - 1] * FPS);
+  if (fix.length) return secF(fix[fix.length - 1]);
   const immune = sl.chargeImmuneUntil >= f;
   const all = [...(sl.cfg.chargeValues || []), ...on('chargeSpd').filter(v => v < 0 || !immune)];
-  const base = m.chargeFrames;
-  return Math.max(1, (base - chargeCut(sumChargeSpeed(all)) * base / FPS) * (1 + slowOf(all) / 100)
-    + Math.round(on('chargeTime').reduce((x, y) => x + y, 0) * FPS) - (immune ? 0 : on('chargeCasterF').reduce((x, y) => x + y, 0)));
+  const base = framesToMs(m.chargeFrames);
+  return chargeTicks(Math.max(0, (base - chargeCutMs(all, base)) * (1 + slowOf(all) / 100)
+    + on('chargeTime').reduce((x, y) => x + y, 0) * 1000 - (immune ? 0 : on('chargeCasterMs').reduce((x, y) => x + y, 0))));
 }
 
 /* 무기 변경 최대 장탄 - 원문 장탄 수에 최대 장탄 수 ▲·▼ (옵션·큐브·소장품·버프) 를 일반 무기와 같은 방식으로 더한다 */
@@ -1447,7 +1445,7 @@ const modeMagazine = (sl, base, f) => base > 0 ? magazine(base, {
 /* manual: 버스트가 아닌 modeStart 효과로만 시작하는 무기 변경 */
 function startMode(caster, f) {
   const m = caster.d.mode;
-  caster.modeUntil = f + Math.round(atSkill(m.dur, caster.cfg.skills, m.skill) * FPS);
+  caster.modeUntil = f + secF(atSkill(m.dur, caster.cfg.skills, m.skill));
   caster.modeNext = m.chargeFrames ? f + modeCharge(caster, f) : null;
   caster.modeShotCount = 0;
   caster.modeAmmo = m.ammo ? modeMagazine(caster, m.ammo, f) : null;
@@ -1488,7 +1486,7 @@ function applyBurst(caster, side, foe, f, opts, stage) {
   for (const it of items) if (it.kind !== 'damage' && it.kind !== 'heal') dur = Math.max(dur, atSkill(it.dur, caster.cfg.skills) * FPS);
   logSkill(side, caster, f, 'burst', 'burst', items, {
     fx: [...(modeUntil != null ? ['mode'] : []), ...(caster.d.chain ? ['damage'] : [])],
-    until: Math.max(modeUntil ?? 0, dur ? f + Math.round(dur) : 0) || null,
+    until: Math.max(modeUntil ?? 0, dur ? f + ceilF(dur) : 0) || null,
   });
   if (caster.d.chain) pullChains(caster, side, foe, f);
   for (const p of caster.procs) {
@@ -1556,7 +1554,7 @@ function stepBursts(side, foe, f, opts, data) {
   }
   const caster = side.slots[next.pos];
   const stageNow = side.cast.length + 1;
-  caster.burstReadyAt = f + Math.round((caster.d.burstCd ?? 40) * FPS);
+  caster.burstReadyAt = f + secF((caster.d.burstCd ?? 40));
   /* 레드 후드: 1·2단계 버스트가 자기 재사용 시간을 40초 줄여(전투 중 1회) 다음 단계도 쓸 수 있다 */
   if (caster.d.burstReuse && stageNow <= 2 && !side.reuseOff) caster.burstReadyAt = f;
   side.cast.push({ pos: next.pos });
