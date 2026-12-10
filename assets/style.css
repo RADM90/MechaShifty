@@ -271,12 +271,27 @@ main { max-width: 1480px; margin: 0 auto; padding: var(--pad); }
   background: var(--bg-raise); border: 1px solid var(--line-strong); border-radius: var(--r-s);
   color: var(--ink); font: inherit; font-size: 15px; padding: 6.5px 10px;
 }
-/* 키워드 줄 - 줄 이름(키워드 / 계산 관련 / 효과·규칙)이 한 칸에 맞도록 두 칸 그리드에 풀어 놓는다 */
+/* 효과·키워드 줄 - 줄 이름(바로가기 / 무엇을 / 누구에게 / 언제 / 누가 / 키워드)이 한 칸에 맞도록 두 칸 그리드에 풀어 놓는다 */
 .kwfilters {
   display: grid; grid-template-columns: max-content minmax(0, 1fr);
   gap: 10px 12.5px; align-items: center;
 }
-.kwfilters .kwline, #kwgroups { display: contents; }
+.kwfilters .kwline, #efgroups { display: contents; }
+.kwfilters .kwline[hidden] { display: none; }
+.efchips { display: flex; flex-wrap: wrap; gap: 5px; }
+.efchip {
+  appearance: none; cursor: pointer; font: inherit; font-size: 14px;
+  background: var(--bg-raise); color: var(--ink-2);
+  border: 1px solid var(--line-strong); border-radius: var(--r-s); padding: 4px 9px;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.efchip:hover { color: var(--ink); border-color: var(--accent); }
+.efchip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+.efchip:disabled { opacity: .4; cursor: default; }
+.efchip .n { color: var(--ink-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.efchip[aria-pressed="true"] .n { color: inherit; }
+/* 짝 효과 칩은 누르면 효과를 바꾸는 단추라 점선으로 구분한다 */
+.efchip[data-kind="pair"] { border-style: dashed; border-color: var(--accent); }
 .kwlbl { font-size: 15px; color: var(--ink-muted); }
 #kwq {
   width: 100%; max-width: 420px;
@@ -293,10 +308,9 @@ main { max-width: 1480px; margin: 0 auto; padding: var(--pad); }
 .kwhead::after { content: '▾'; font-size: 11px; color: var(--ink-muted); }
 .kwhead[aria-expanded="true"]::after { content: '▴'; }
 .kwhead:hover, .kwhead[aria-expanded="true"] { color: var(--ink); border-color: var(--accent); }
-/* 고른 키워드가 있는 분류는 눌린 칩과 같은 색, 글자 검색에 걸린 분류는 점선 테두리 */
+/* 고른 효과가 있는 분류는 눌린 칩과 같은 색 */
 .kwhead.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
 .kwhead.on::after { color: inherit; }
-.kwhead.hit { border-style: dashed; border-color: var(--accent); }
 .kwhead .n { font-variant-numeric: tabular-nums; }
 .kwhead .n:empty { display: none; }
 .kwpanel {
@@ -305,7 +319,6 @@ main { max-width: 1480px; margin: 0 auto; padding: var(--pad); }
   border: 1px solid var(--line); border-radius: var(--r-s);
 }
 .kwitem .n { color: var(--ink-muted); font-size: 14px; font-variant-numeric: tabular-nums; }
-.kwitem.hit > span:first-of-type { color: var(--accent); font-weight: 600; }
 .kwitem:has(input:disabled) { opacity: .4; cursor: default; }
 .range { display: inline-flex; align-items: center; gap: 5px; }
 .range em { color: var(--ink-muted); font-style: normal; }

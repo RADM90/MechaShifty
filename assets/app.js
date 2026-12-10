@@ -1258,8 +1258,16 @@ const STR = {
     'Search skill keywords (e.g. Brand, shield)',
     'スキルキーワードで検索（例: 烙印、バリア）',
   ],
-  'f.kwSection1': ['계산 관련', 'Damage calc', 'ダメージ計算'],
-  'f.kwSection2': ['효과/규칙', 'Effects & rules', '効果・ルール'],
+  /* 스킬 효과 줄 - 육하원칙의 무엇을·누구에게·언제·누가 */
+  'f.efQuick': ['바로가기', 'Shortcuts', 'ショートカット'],
+  'f.efQuickItem': [(tg, e) => `${tg} ${e}`, (tg, e) => `${e} (${tg})`, (tg, e) => `${e}（${tg}）`],
+  'f.efWhat': ['무엇을', 'What', '効果'],
+  'f.efPair': ['짝 효과', 'Paired', '対応効果'],
+  'f.efWhom': ['누구에게', 'To whom', '対象'],
+  'f.efWhen': ['언제', 'When', 'タイミング'],
+  'f.efWho': ['기준', 'Based on', '基準'],
+  /* 애장품 행 이름 뒤 표시 */
+  'ui.favMark': [' (애)', ' (+)', ' (+)'],
 
   'ax.corporation': ['기업', 'Manufacturer', '企業'],
   'ax.element': ['속성', 'Element', '属性'],
@@ -1584,8 +1592,9 @@ const state = {
   q: '',
   squad: '', overspec: false, relFrom: '', relTo: '',
   rerun: 'all', timeline: false,
-  /* 스킬 키워드 - 고른 키워드(한국어 이름), 키워드 글자 검색, 펼친 분류(## 제목) */
-  kw: new Set(), kwq: '', kwOpen: null,
+  /* 스킬 효과 - 무엇을(효과 한국어 이름, 바로가기는 '효과@대상'), 누구에게·언제·누가(시전자 기준 여부, 한국어 이름), 펼친 분류 번호.
+     키워드는 글자 검색만 */
+  ef: new Set(), tg: new Set(), wh: new Set(), wo: new Set(), efOpen: null, kwq: '',
   sort: { key: 'release_date', dir: -1 },
   sel: Object.fromEntries([...Object.keys(AXES), ...Object.keys(PICKUP_AXES)].map(k => [k, new Set()])),
   /* 칩 필터를 펼쳐 둘지 - 탭마다 따로 기억한다. */
@@ -1633,12 +1642,13 @@ async function load() {
     data = await loadFrom(REMOTE);
   }
   Object.assign(D, data);
-  // 키워드 색인은 없어도 나머지는 돈다 - 키워드 줄만 감춘다
-  D.keywords = await fetch(base + 'keywords.json', { cache: 'no-cache' })
-    .then(r => (r.ok ? r.json() : null)).catch(() => null);
+  // 키워드·효과 색인은 없어도 나머지는 돈다 - 해당 줄만 감춘다
+  const optional = f => fetch(base + f, { cache: 'no-cache' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  [D.keywords, D.effects] = await Promise.all([optional('keywords.json'), optional('effects.json')]);
   indexKeywords();
 
   D.nikkes.forEach(n => byRid.set(n.rid, n));
+  indexEffects();
   D.pickups.forEach(p => {
     if (!p.rid) return;
     if (!pickupsByRid.has(p.rid)) pickupsByRid.set(p.rid, []);
@@ -1731,24 +1741,19 @@ export function nikkeMatcher(q) {
 }
 
 /* ── 스킬 키워드 ───────────────────────────────────────────────
-   data/keywords.json - NIKKE_KEYWORDS.md 의 분류 트리와 니케별 키워드 ID.
-   키워드는 한국어 이름으로 부른다. 한 ID 가 두 키워드에 걸리기도 하고(균등/차등 분배) 그 반대도 있다. */
-const KW = { all: [], groups: new Map(), byRid: new Map() };
+   data/keywords.json - NIKKE_KEYWORDS.md 의 키워드와 니케별 키워드 ID. 분류 줄은 없고 키워드 칸 글자 검색으로만 쓴다.
+   한 ID 가 두 키워드에 걸리기도 하고(균등/차등 분배) 그 반대도 있다. */
+const KW = { all: [], byRid: new Map() };
 
 function indexKeywords() {
   const doc = D.keywords;
   if (!doc) return;
-  const grouped = doc.sections.flatMap(s => s.groups);
-  grouped.forEach(g => KW.groups.set(g.title, g));
-  // 문서에 설명이 없는 키워드(others)는 분류 줄에 없고 글자 검색으로만 걸린다
-  KW.all = [...grouped.flatMap(g => g.keywords), ...doc.others];
+  KW.all = [...doc.sections.flatMap(s => s.groups).flatMap(g => g.keywords), ...doc.others];
   for (const [rid, ids] of Object.entries(doc.nikkes)) {
     const have = new Set(ids);
     KW.byRid.set(rid, new Set(KW.all.filter(k => k.ids.some(i => have.has(i))).map(k => k.name.ko)));
   }
 }
-
-const kwName = k => k.name[state.lang] || k.name.ko;
 
 /* 키워드 칸 글자에 걸린 키워드 - 이름 검색과 같은 매처라 초성도 된다. state.kwq 가 바뀔 때만 다시 고른다 */
 function kwHits() {
@@ -1762,13 +1767,68 @@ function kwHits() {
   return state._kwHits;
 }
 
-/* 고른 키워드는 전부 있어야 하고(AND), 글자는 걸린 키워드 중 하나만 있으면 된다 */
+/* 글자에 걸린 키워드 중 하나만 있으면 된다 */
 function kwMatch(n) {
   if (!D.keywords) return true;
-  const have = KW.byRid.get(n.rid);
-  for (const k of state.kw) if (!have?.has(k)) return false;
   const hits = kwHits();
+  const have = KW.byRid.get(n.rid);
   return !hits || [...hits].some(k => have?.has(k));
+}
+
+/* ── 스킬 효과 ─────────────────────────────────────────────────
+   data/effects.json - NIKKE_EFFECTS.md 의 분류와 니케별 효과 항목 [효과, 대상, [시점], 슬롯, 누가, 어떻게, 왜].
+   애장품이 있는 니케는 교체 스킬 기준의 행을 하나 더 둔다 (D.rows, 니케 리스트 탭 전용). */
+const EF = { rows: new Map(), effect: new Map(), target: new Map(), when: new Map() };
+const rowKey = n => (n.fav ? n.rid + '+' : n.rid);
+// 칩에는 줄임말이 있으면 줄임말만 쓴다
+const efName = x => (x.short || x.name)[state.lang] || x.name[state.lang] || x.name.ko;
+/* 이름 뒤 애장품 표시 - 국문 (애), 그 밖은 (+) */
+const rowName = n => nameOf(n) + (n.fav ? t('ui.favMark') : '');
+
+function indexEffects() {
+  D.rows = D.nikkes.slice();
+  const doc = D.effects;
+  if (!doc) return;
+  doc.effects.forEach((x, i) => EF.effect.set(x.name.ko, i));
+  doc.targets.forEach((x, i) => EF.target.set(x.name.ko, i));
+  doc.whens.forEach((x, i) => EF.when.set(x.name.ko, i));
+  const conv = rows => rows.map(([e, tg, w, s, b]) => ({ e, t: tg, w, s, b }));
+  for (const [rid, rows] of Object.entries(doc.nikkes)) EF.rows.set(rid, conv(rows));
+  for (const [rid, rows] of Object.entries(doc.fav)) {
+    EF.rows.set(rid + '+', conv(rows));
+    const n = byRid.get(rid);
+    if (n) D.rows.push({ ...n, fav: true });
+  }
+}
+
+/* 무엇을 조건 - '효과' 또는 바로가기의 '효과@대상' */
+function parseCond(c) {
+  const [e, tg] = c.split('@');
+  return [EF.effect.get(e), tg == null ? null : EF.target.get(tg)];
+}
+
+/* 항목 하나가 누구에게·언제·누가 조건에 맞는지. 대상이 정해진 조건(바로가기)은 누구에게 줄 대신 그 대상을 본다 */
+function entryOk(x, tg) {
+  const d = D.effects;
+  if (tg != null) { if (x.t !== tg) return false; }
+  else if (state.tg.size && (x.t == null || !state.tg.has(d.targets[x.t].name.ko))) return false;
+  if (state.wh.size && !x.w.some(w => state.wh.has(d.whens[w].name.ko))) return false;
+  if (state.wo.size && (x.b == null || !state.wo.has(d.whos[x.b].name.ko))) return false;
+  return true;
+}
+
+/* 무엇을 조건은 전부 있어야 하고(AND), 조건마다 누구에게·언제·누가를 함께 만족하는 항목이 있어야 한다.
+   무엇을 없이 다른 줄만 걸렸으면 그 줄들을 만족하는 항목이 하나라도 있으면 된다. extra 는 칩 숫자 계산용 조건 하나 */
+function effectMatch(n, extra) {
+  if (!D.effects) return true;
+  const conds = extra ? [...state.ef, extra] : [...state.ef];
+  if (!conds.length && !state.tg.size && !state.wh.size && !state.wo.size) return true;
+  const rows = EF.rows.get(rowKey(n)) || [];
+  if (!conds.length) return rows.some(x => entryOk(x, null));
+  return conds.every(c => {
+    const [e, tg] = parseCond(c);
+    return e != null && rows.some(x => x.e === e && entryOk(x, tg));
+  });
 }
 
 /* ── 필터 ─────────────────────────────────────────────────────
@@ -1785,8 +1845,8 @@ function matchNikke(n, except) {
   if (state.relTo && (!n.release_date || n.release_date > state.relTo)) return false;
   const m = matcher();
   if (m && !hitsNikke(m, n)) return false;
-  // 키워드 줄은 니케 리스트 탭에만 있다 - 통계 탭에 보이지 않는 조건이 걸리면 안 된다
-  if (state.tab === 'nikkes' && !kwMatch(n)) return false;
+  // 키워드·효과 줄은 니케 리스트 탭에만 있다 - 통계 탭에 보이지 않는 조건이 걸리면 안 된다
+  if (state.tab === 'nikkes' && (!kwMatch(n) || !effectMatch(n))) return false;
   return true;
 }
 
@@ -1823,7 +1883,8 @@ function matchPickup(p, except) {
   return true;
 }
 
-const filteredNikkes = (except) => D.nikkes.filter(n => matchNikke(n, except));
+/* 애장품 행(D.rows)은 니케 리스트 탭에만 - 통계는 니케 수를 센다 */
+const filteredNikkes = (except) => (state.tab === 'nikkes' ? D.rows : D.nikkes).filter(n => matchNikke(n, except));
 const filteredPickups = (except) => D.pickups.filter(p => matchPickup(p, except));
 
 /* ── URL 해시 동기화 ───────────────────────────────────────── */
@@ -1837,7 +1898,7 @@ function writeHash() {
   if (state.relFrom) p.set('from', state.relFrom);
   if (state.relTo) p.set('to', state.relTo);
   if (state.rerun !== 'all') p.set('rerun', state.rerun);
-  if (state.kw.size) p.set('kw', [...state.kw].join(','));
+  for (const k of ['ef', 'tg', 'wh', 'wo']) if (state[k].size) p.set(k, [...state[k]].join(','));
   if (state.kwq) p.set('kwq', state.kwq);
   const s = p.toString();
   history.replaceState(null, '', s ? '#' + s : location.pathname + location.search);
@@ -1862,7 +1923,7 @@ function readHash() {
   state.relFrom = p.get('from') || '';
   state.relTo = p.get('to') || '';
   state.rerun = p.get('rerun') || 'all';
-  state.kw = new Set(p.get('kw') ? p.get('kw').split(',') : []);
+  for (const k of ['ef', 'tg', 'wh', 'wo']) state[k] = new Set(p.get(k) ? p.get(k).split(',') : []);
   state.kwq = p.get('kwq') || '';
   // 필터가 걸린 링크로 들어왔으면 접힌 칸에 숨기지 않고 펼쳐서 보여준다
   if (activeFilters()) state.filtersOpen[state.tab] = true;
@@ -1994,83 +2055,161 @@ function updateChipCounts() {
   }
 }
 
-/* ── 키워드 줄 ─────────────────────────────────────────────────
-   분류(##)마다 머리 단추를 두고, 누른 분류의 키워드(###)를 그 줄 아래에 체크박스로 펼친다. 한 번에 하나만 펼친다. */
-function buildKeywords() {
-  const box = $('#kwgroups');
+/* ── 효과 줄 ───────────────────────────────────────────────────
+   바로가기 / 무엇을(분류 머리 단추 + 펼친 분류의 체크박스) / 짝 효과 / 누구에게 / 언제 / 누가 순으로 줄을 둔다.
+   분류는 한 번에 하나만 펼친다. 칩 숫자는 지금 조건에 그 칩을 더했을 때 남는 행 수다. */
+function efLine(label, body) {
+  const line = el('div', 'kwline');
+  line.append(el('span', 'kwlbl', label), body);
+  return line;
+}
+
+function efChip(kind, value, label) {
+  const b = el('button', 'efchip');
+  b.type = 'button';
+  b.dataset.kind = kind;
+  b.dataset.value = value;
+  b.append(el('span', null, label));
+  if (kind !== 'pair') b.appendChild(el('span', 'n'));
+  return b;
+}
+
+function buildEffects() {
+  const box = $('#efgroups');
   box.textContent = '';
-  if (!D.keywords) return;
-  D.keywords.sections.forEach((sec, i) => {
-    const line = el('div', 'kwline');
-    line.appendChild(el('span', 'kwlbl', t('f.kwSection' + (i + 1))));
-    const heads = el('div', 'kwheads');
-    for (const g of sec.groups) {
-      const b = el('button', 'kwhead');
-      b.type = 'button';
-      b.dataset.group = g.title;
-      b.setAttribute('aria-expanded', state.kwOpen === g.title);
-      b.setAttribute('aria-controls', 'kwpanel');
-      b.append(el('span', null, g.title), el('span', 'n'));
-      heads.appendChild(b);
+  const d = D.effects;
+  if (!d) return;
+
+  if (d.quick.length) {
+    const chips = el('div', 'efchips');
+    for (const [e, tg] of d.quick) {
+      chips.appendChild(efChip('ef', `${d.effects[e].name.ko}@${d.targets[tg].name.ko}`,
+        t('f.efQuickItem', efName(d.targets[tg]), efName(d.effects[e]))));
     }
-    line.appendChild(heads);
-    box.appendChild(line);
-    const open = sec.groups.find(g => g.title === state.kwOpen);
-    if (open) box.appendChild(kwPanel(open));
+    box.appendChild(efLine(t('f.efQuick'), chips));
+  }
+
+  const heads = el('div', 'kwheads');
+  d.groups.forEach((g, i) => {
+    const b = el('button', 'kwhead');
+    b.type = 'button';
+    b.dataset.group = i;
+    b.setAttribute('aria-expanded', state.efOpen === i);
+    b.setAttribute('aria-controls', 'kwpanel');
+    b.append(el('span', null, efName(g)), el('span', 'n'));
+    heads.appendChild(b);
   });
+  box.appendChild(efLine(t('f.efWhat'), heads));
+  if (state.efOpen != null && d.groups[state.efOpen]) box.appendChild(efPanel(state.efOpen));
+
+  const pairs = el('div', 'efchips');
+  pairs.id = 'efpairs';
+  const pairLine = efLine(t('f.efPair'), pairs);
+  pairLine.id = 'efpairline';
+  box.appendChild(pairLine);
+
+  const axisLine = (kind, items, label) => {
+    const chips = el('div', 'efchips');
+    for (const [value, text] of items) chips.appendChild(efChip(kind, value, text));
+    box.appendChild(efLine(label, chips));
+  };
+  axisLine('tg', d.targets.map(x => [x.name.ko, efName(x)]), t('f.efWhom'));
+  axisLine('wh', d.whens.map(x => [x.name.ko, efName(x)]), t('f.efWhen'));
+  axisLine('wo', d.whos.map(x => [x.name.ko, efName(x)]), t('f.efWho'));
+
   box.onclick = e => {
-    const b = e.target.closest('.kwhead');
-    if (!b) return;
-    const group = b.dataset.group;
-    state.kwOpen = state.kwOpen === group ? null : group;
-    buildKeywords();
-    updateKwCounts();
-    // 다시 그리면 단추가 새로 생기므로 포커스를 돌려 놓는다
-    $$('#kwgroups .kwhead').find(x => x.dataset.group === group)?.focus();
+    const head = e.target.closest('.kwhead');
+    if (head) {
+      const i = Number(head.dataset.group);
+      state.efOpen = state.efOpen === i ? null : i;
+      buildEffects();
+      updateEffectCounts();
+      // 다시 그리면 단추가 새로 생기므로 포커스를 돌려 놓는다
+      $(`#efgroups .kwhead[data-group="${i}"]`)?.focus();
+      return;
+    }
+    const chip = e.target.closest('.efchip');
+    if (!chip) return;
+    const { kind, value, from } = chip.dataset;
+    if (kind === 'pair') {
+      // 짝 효과로 바꾼다 - 대상이 붙은 조건이었어도 짝은 효과만 건다
+      state.ef.delete(from);
+      state.ef.add(value);
+    } else {
+      state[kind].has(value) ? state[kind].delete(value) : state[kind].add(value);
+    }
+    render();
   };
   box.onchange = e => {
     const cb = e.target.closest('.kwitem input');
     if (!cb) return;
-    cb.checked ? state.kw.add(cb.value) : state.kw.delete(cb.value);
+    cb.checked ? state.ef.add(cb.value) : state.ef.delete(cb.value);
     render();
   };
 }
 
-function kwPanel(g) {
+function efPanel(group) {
   const p = el('div', 'kwpanel');
   p.id = 'kwpanel';
-  for (const k of g.keywords) {
+  D.effects.effects.forEach(x => {
+    if (x.group !== group) return;
     const lab = el('label', 'check kwitem');
     const cb = el('input');
     cb.type = 'checkbox';
-    cb.value = k.name.ko;
-    cb.checked = state.kw.has(k.name.ko);
-    lab.append(cb, el('span', null, kwName(k)), el('span', 'n'));
+    cb.value = x.name.ko;
+    lab.append(cb, el('span', null, efName(x)), el('span', 'n'));
     p.appendChild(lab);
-  }
+  });
   return p;
 }
 
-/* 키워드 옆 숫자는 지금 조건에 그 키워드를 더했을 때 남는 니케 수 (AND 라서 고른 키워드는 지금 결과 수) */
-function updateKwCounts() {
-  if (!D.keywords) return;
-  const pool = filteredNikkes();
-  const hits = kwHits();
-  for (const b of $$('#kwgroups .kwhead')) {
-    const keys = KW.groups.get(b.dataset.group).keywords.map(k => k.name.ko);
-    const on = keys.filter(k => state.kw.has(k)).length;
+/* 칩 하나를 켰을 때 남는 행 수 - 누구에게·언제·누가는 같은 줄의 다른 값을 빼고 그 값만 건 것으로 센다 */
+function countWith(kind, value) {
+  if (kind === 'ef') return filteredNikkes().filter(n => effectMatch(n, value)).length;
+  const keep = state[kind];
+  state[kind] = new Set([value]);
+  const n = filteredNikkes().length;
+  state[kind] = keep;
+  return n;
+}
+
+function updateEffectCounts() {
+  const d = D.effects;
+  if (!d) return;
+  for (const b of $$('#efgroups .efchip')) {
+    const { kind, value } = b.dataset;
+    if (kind === 'pair') continue;
+    const n = countWith(kind, value);
+    const on = state[kind].has(value);
+    b.querySelector('.n').textContent = n;
+    b.setAttribute('aria-pressed', on);
+    b.disabled = n === 0 && !on;
+  }
+  for (const b of $$('#efgroups .kwhead')) {
+    const g = Number(b.dataset.group);
+    const on = d.effects.filter(x => x.group === g && state.ef.has(x.name.ko)).length;
     b.querySelector('.n').textContent = on ? `(${on})` : '';
     b.classList.toggle('on', on > 0);
-    b.classList.toggle('hit', !!hits && keys.some(k => hits.has(k)));
   }
   for (const lab of $$('#kwpanel .kwitem')) {
     const cb = lab.querySelector('input');
-    const n = pool.filter(x => KW.byRid.get(x.rid)?.has(cb.value)).length;
+    const n = countWith('ef', cb.value);
     lab.querySelector('.n').textContent = n;
-    cb.checked = state.kw.has(cb.value);
+    cb.checked = state.ef.has(cb.value);
     cb.disabled = n === 0 && !cb.checked;
-    lab.classList.toggle('hit', !!hits && hits.has(cb.value));
   }
+  // 짝 효과 - 고른 조건의 효과에 짝이 있으면 그 짝으로 바꾸는 칩을 둔다
+  const pairs = $('#efpairs');
+  pairs.textContent = '';
+  for (const c of state.ef) {
+    const [e] = parseCond(c);
+    const pair = e != null ? d.effects[e].pair : null;
+    if (pair == null) continue;
+    const chip = efChip('pair', d.effects[pair].name.ko, `${efName(d.effects[e])} → ${efName(d.effects[pair])}`);
+    chip.dataset.from = c;
+    pairs.appendChild(chip);
+  }
+  $('#efpairline').hidden = !pairs.children.length;
 }
 
 /* ── 니케 표 ───────────────────────────────────────────────── */
@@ -2091,7 +2230,7 @@ const NIKKE_COLS = [
 const colLabel = c => c.axis ? axisLabel(c.axis) : t(c.str);
 
 function sortValue(n, key) {
-  if (key === 'name') return nameOf(n);
+  if (key === 'name') return rowName(n);
   if (key === 'pickups') return pickupsByRid.get(n.rid)?.length || 0;
   if (key === 'rarity') return ['R', 'SR', 'SSR'].indexOf(n.rarity);
   const order = AXES[key]?.order;
@@ -2104,7 +2243,7 @@ function renderNikkes() {
     const x = sortValue(a, state.sort.key), y = sortValue(b, state.sort.key);
     const c = typeof x === 'number' && typeof y === 'number'
       ? x - y : String(x).localeCompare(String(y), 'ko');
-    return c * state.sort.dir || String(nameOf(a)).localeCompare(String(nameOf(b)), 'ko');
+    return c * state.sort.dir || String(rowName(a)).localeCompare(String(rowName(b)), 'ko');
   });
 
   const head = $('#nikkeHead');
@@ -2129,7 +2268,7 @@ function renderNikkes() {
 
     tr.appendChild(iconOnlyCell('rarity', n.rarity));
     const tdName = el('td', 'name');
-    tdName.appendChild(el('span', null, nameOf(n)));
+    tdName.appendChild(el('span', null, rowName(n)));
     const mark = overspecMark(n.corporation_sub_type);
     if (mark) tdName.appendChild(mark);
     tr.appendChild(tdName);
@@ -2147,7 +2286,7 @@ function renderNikkes() {
   body.appendChild(frag);
 
   $('#nikkeEmpty').hidden = rows.length > 0;
-  $('#count').innerHTML = t('cnt.nikkes', rows.length, D.nikkes.length);
+  $('#count').innerHTML = t('cnt.nikkes', rows.length, D.rows.length);
 }
 
 function iconCell(axis, code, opts) {
@@ -2281,7 +2420,7 @@ function renderTimeline(rows) {
 function openSheet(n) {
   const c = $('#sheetContent');
   c.textContent = '';
-  const h2 = el('h2', null, nameOf(n));
+  const h2 = el('h2', null, rowName(n));
   const mark = overspecMark(n.corporation_sub_type);
   if (mark) { mark.classList.add('ic-lg'); h2.appendChild(mark); }
   c.appendChild(h2);
@@ -2361,7 +2500,7 @@ function activeFilters() {
   if (state.relTo) n++;
   if (state.rerun !== 'all') n++;
   if (state.tab === 'pickups') n -= state.sel.rarity.size;   // 픽업 탭에는 등급 필터가 없다
-  if (state.tab === 'nikkes') n += state.kw.size + (state.kwq ? 1 : 0);
+  if (state.tab === 'nikkes') n += state.ef.size + state.tg.size + state.wh.size + state.wo.size + (state.kwq ? 1 : 0);
   return n;
 }
 
@@ -2393,7 +2532,7 @@ function render() {
   $('#panel-intercept').hidden = state.tab !== 'intercept';
   $('#panel-olcombo').hidden = state.tab !== 'olcombo';
   $('#pickupfilters').hidden = state.tab !== 'pickups';
-  $('#kwfilters').hidden = state.tab !== 'nikkes' || !D.keywords;
+  $('#kwfilters').hidden = state.tab !== 'nikkes' || !(D.keywords || D.effects);
   $('#tlwrap').hidden = state.tab !== 'pickups';
   /* 도구 탭들은 니케/픽업과 별개라서 위쪽 필터가 걸리지 않는다 */
   $('.filters').hidden = ['calc', 'arena', 'outpost', 'nipago', 'olcombo', 'intercept'].includes(state.tab);
@@ -2438,7 +2577,7 @@ function render() {
   }
 
   updateChipCounts();
-  if (state.tab === 'nikkes') updateKwCounts();
+  if (state.tab === 'nikkes') updateEffectCounts();
 
   if (state.tab === 'nikkes') renderNikkes();
   else if (state.tab === 'pickups') renderPickups();
@@ -2487,7 +2626,7 @@ function wire() {
     localStorage.setItem('lang', state.lang);
     paintLang();
     buildChips();
-    buildKeywords();
+    buildEffects();
     render();
   });
   paintLang();
@@ -2555,7 +2694,7 @@ function wire() {
 
   $('#reset').onclick = () => {
     Object.keys(state.sel).forEach(k => state.sel[k].clear());
-    state.kw.clear();
+    ['ef', 'tg', 'wh', 'wo'].forEach(k => state[k].clear());
     Object.assign(state, { q: '', squad: '', overspec: false, relFrom: '', relTo: '', rerun: 'all', kwq: '' });
     $('#q').value = ''; $('#kwq').value = ''; sq.value = '';
     $('#relFrom').value = ''; $('#relTo').value = ''; $('#rerun').value = 'all';
@@ -2582,6 +2721,6 @@ function wire() {
   $('#app').hidden = false;
   wire();
   buildChips();
-  buildKeywords();
+  buildEffects();
   render();
 })();

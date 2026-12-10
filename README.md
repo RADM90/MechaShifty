@@ -67,7 +67,8 @@ A searchable, filterable list of every Nikke.
 | Feature | Description |
 |---|---|
 | Filters | Manufacturer, element, class, weapon, burst, rarity, squad, and release date. |
-| Skill keywords | Show only Nikkes whose skills include a specific keyword. |
+| Skill effects | Filter by what a skill does (ATK ▲, Damage Taken ▲, Burst Skill Cooldown ▼, ...), to whom (self, allies, enemies, attack type), when it triggers, and whether the value is based on the skill user's stats or the recipient's. Shortcut chips cover common combinations, and attack types link to the buffs that strengthen them. Nikkes with a Favorite item appear in a second row marked (+) that uses the Favorite item skills. |
+| Skill keywords | Search for Nikkes whose skills mention an in-game keyword. |
 | Search | Partial matching on Korean, English, and Japanese names, squads, and nicknames. Also handles Korean initial consonants (`ㄹㅍ`, `라ㅍ`) and names typed without spaces or separators (`라피레드후드`). |
 | Detail panel | Each Nikke's nicknames and banner history. |
 | Synchro level cap by date | Counts Nikkes released by a chosen date, by rarity, to work out the synchro level cap on that date. |
@@ -146,4 +147,4 @@ python3 -m http.server 8000
 
 - [Combat power formula](COMBAT_POWER.md)
 - [Unresolved deviations and data gaps](DEVIATIONS.md)
-- [Skill keywords](NIKKE_KEYWORDS.md) · [Keyword ID table](NIKKE_WORD_GROUPS.md)
+- [Skill effect rules](NIKKE_EFFECTS.md) · [Skill keywords](NIKKE_KEYWORDS.md) · [Keyword ID table](NIKKE_WORD_GROUPS.md)
