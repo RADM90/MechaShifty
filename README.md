@@ -40,12 +40,12 @@ Calculates the cheapest route to your target options and recommends the next act
 
 ### Ammo & charge
 
-Lists every max ammo and charge speed value that 1-4 overload option lines can reach, and the tier combinations that reach each one.
+Lists every max ammo and charge time value that 1-4 overload option lines can reach, and the tier combinations that reach each one.
 
 | Feature | Description |
 |---|---|
 | Ammo | Pick a base magazine size to see every reachable magazine size and the combinations behind each. |
-| Charge speed | Every reachable whole-% charge speed, with the resulting charge time and charges per second for the chosen base charge time. |
+| Charge speed | Every reachable charge time cut for the chosen base charge time, with the resulting charge time and charges per second. Each tier group rounds the cut to 0.01s, which matches in-game measurements. |
 | Other sources | Add an ammo or charge speed cube, or an MG collection item, to every combination. |
 | Rounding | Same-tier lines are summed and rounded per tier group, the same rule the Overload rolls tab uses. |
 

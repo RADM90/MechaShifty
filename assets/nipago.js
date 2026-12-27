@@ -328,7 +328,7 @@ function resetAll() {
   save(); paint();
 }
 const chip = (label, fn, extra = {}) => btn('np-rreset', label, fn, extra);
-/* 네 부위 → 종합 (계산기와 같은 규칙: 차속·장탄만 단계 묶음 반올림) */
+/* 네 부위 → 종합 (계산기와 같은 규칙: 장탄만 단계 묶음 반올림, 차속 실효값은 effValue 시간 모델) */
 const olLines = gear => gear.filter(g => g.overloaded)
   .flatMap(g => g.lines.filter(l => l.opt && opt(l.opt)).map(l => ({ name: l.opt, level: l.lv })));
 const olOf = gear => olTotals(olLines(gear), (id, lv) => opt(id)?.vals[lv - 1]);

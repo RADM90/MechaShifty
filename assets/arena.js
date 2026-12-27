@@ -8,6 +8,7 @@ import {
   FPS, RL_FRAMES, HORIZON, chargeCutMs, chargeTicks, framesToMs, sumChargeSpeed, simulateTeam, soloGainAt,
   configFromRoster, blankConfig, hasTreasureRule, FULL_BURST_DELAY,
 } from './arena-sim.js';
+import { startAttack } from './arena-func.js';
 import { PRESETS, presetEntry, applyOverrides, migrateOverride } from './arena-spec.js';
 
 const STORE = 'arena.state';
@@ -185,8 +186,9 @@ function entryStats(mode, n, e) {
     .reduce((sum, o) => sum + (statT.optionValue.get(`${name}|${o.level}`) || 0), 0);
   return {
     cp: res.cp,
-    atk: withStartBuff(n.rid, res.stats, opt('공증'), e.skills),
-    ...atkParts(n.rid, res.stats, opt('공증'), e.skills),
+    atk: withStartBuff(n.rid, res.stats, opt('공증'), e),
+    atkBase: res.stats.atk,       // 전투 엔진은 기본 공격력과 공증 옵션만 받고, 전투 시작 공격력 ▲ 는 스킬 정의로 건다
+    atkPct: opt('공증'),
     hp: res.stats.hp,
     def: res.stats.def,
     critRate: 0.15 + opt('크확'),
@@ -210,18 +212,11 @@ function coverAt(n, level) {
   return { coverBase: COVER_BASE * at.hp / ref.hp, coverDef: COVER_DEF * at.def / ref.def };
 }
 
-function withStartBuff(rid, stats, optionPct, skills) {
-  const b = data.startAtk?.[rid];
-  const value = b ? (b.values[(skills?.[b.skill] ?? 10) - 1] || 0) / 100 : 0;
-  const pct = 1 + optionPct + (b?.kind === 'pct' ? value : 0);
-  return Math.round(stats.atk * pct + (b?.kind === 'hp' ? stats.hp * value : 0));
-}
-
-/* 전투 엔진용 공격력 갈래: 기본 공격력, 공증 옵션 + 전투 시작 공격력 ▲ (스킬 공격력 ▲ 와 더한다), 체력 비례 고정값 */
-function atkParts(rid, stats, optionPct, skills) {
-  const b = data.startAtk?.[rid];
-  const value = b ? (b.values[(skills?.[b.skill] ?? 10) - 1] || 0) / 100 : 0;
-  return { atkBase: stats.atk, atkPct: optionPct + (b?.kind === 'pct' ? value : 0), atkAdd: b?.kind === 'hp' ? stats.hp * value : 0 };
+/* 화면 표시용 공격력: 공증 옵션과 전투 시작에 자신에게 걸리는 공격력 ▲ 까지 */
+function withStartBuff(rid, stats, optionPct, e) {
+  const { skills, treasure, treasureLevel } = configFromRoster(data, e, data.nikkes[rid]?.weapon);
+  const b = startAttack(data, rid, { skills, treasure, treasureLevel });
+  return Math.round(stats.atk * (1 + optionPct + b.pct) + stats.hp * b.hp);
 }
 
 const linkKey = (mode, who, match) => `${mode}:${who}:${match}`;
@@ -251,7 +246,7 @@ function teamOf(mode, who, match) {
   return st.decks[mode][who][match].map((rid, pos) => {
     if (!rid) return null;
     const cfg = who === 'me' ? myConfig(rid) : foeConfig(mode, match, pos, rid);
-    if (link && pos === link.caster) cfg.linkSlots = link.slots;
+    if (link && pos === link.caster) Object.assign(cfg, { linkSlots: link.slots, linkManual: link.manual });
     /* 스탯표를 못 받으면 전투는 못 돌린다 - 그래도 게이지는 돌도록 체력을 크게 둔다. */
     const stats = battleStats(mode, who, rid, match, pos)
       || { atk: 1, hp: 1e12, def: 0, critRate: 0.15, critDamage: 0.5, elementBonus: 0, chargeBonus: 0 };
@@ -284,7 +279,7 @@ function weaken(team, penalty) {
   return team.map(s => {
     if (!s) return s;
     const stats = { ...s.stats };
-    for (const k of ['atk', 'atkBase', 'atkAdd', 'hp', 'def']) if (stats[k]) stats[k] *= 1 - penalty;
+    for (const k of ['atk', 'atkBase', 'hp', 'def']) if (stats[k]) stats[k] *= 1 - penalty;
     return { ...s, stats };
   });
 }

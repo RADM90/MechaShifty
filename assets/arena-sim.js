@@ -22,7 +22,7 @@ export const RECOVER = 6;
 
 /* 무기별 실제 공격 간격 (프레임, 영상 AR 6f·SMG 4f·SG 42f). 표기 연사 속도보다 약간 길다. */
 const AUTO_INTERVAL = { 720: 3, 1440: 2, 90: 21 };
-const autoInterval = rof => AUTO_INTERVAL[rof] ?? fromVideo(Math.ceil(3600 / rof) + 1);
+export const autoInterval = rof => AUTO_INTERVAL[rof] ?? fromVideo(Math.ceil(3600 / rof) + 1);
 
 /* 차지 시간 (2026-12-11 사용자 지시, 사격장 HUD 차지 배율 증가량 실측 2차 보고서의 H4 모델).
    같은 수치의 차지 속도 ▲ 끼리 묶고, 묶음마다 '기본 차지 초 x 묶음 합 %' 를 0.01초 단위로 반올림해 기본 차지에서 뺀다.
@@ -82,6 +82,16 @@ export function ruleOf(data, rid, treasure) {
   return treasure && r.fav ? { ...r, ...r.fav } : r;
 }
 
+/* 재장전 프레임. RELOAD_DELAY 는 숨는 지연과 나오는 지연(데이터 0.2초씩)의 합이다 (영상 실측).
+   ratio(%)는 한 번에 채우는 탄의 비율이다. 100 보다 작은 클립 장전은 다 찰 때까지 반복하고, 첫 탄이 차기 전에 한 번만큼의 준비 동작이 붙는다. */
+export const RELOAD_DELAY = 10;
+const CLIP_PREP = 1;
+export function reloadSpan(seconds, pct, ratio, max) {
+  const ms = seconds * 1000 * (1 - pct / 100);
+  if (ms <= 0) return 1;
+  const clips = ratio < 100 ? Math.ceil(max / Math.max(1, Math.round(max * ratio / 100))) + CLIP_PREP : 1;
+  return RELOAD_DELAY + chargeTicks(ms) * clips;
+}
 export const hasTreasureRule = (data, rid) => !!data.rules[rid]?.fav;
 
 /* 니케 한 명의 충전 이벤트 [{ f, gain, units }].
@@ -102,14 +112,14 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
   const n = data.nikkes[rid];
   if (!n) return;
   const rule = ruleOf(data, rid, cfg.treasure);
-  const gaugeMult = (1 + (cfg.gaugePct || 0) / 100)
-    * (1 + atLevel(rule.selfGauge, cfg.skills) / 100);
-  const unit = n.rate * gaugeMult;
+  /* 스킬 효과(자기 게이지 충전 속도, 차지 속도 중첩, 발당 추가 충전)는 전투 중(live)에는 arena-func.js 가 걸고, 전투 밖 타임라인에서만 규칙 값으로 넣는다 */
+  const own = live ? {} : rule;
+  const multNow = () => (1 + (cfg.gaugePct || 0) / 100) * (1 + atLevel(own.selfGauge, cfg.skills) / 100);
   let seq = 0;
   const buf = [];
   const add = (f, units, flat = 0, bullets = 0, phase = 0) => {
     if (f > horizon) return null;
-    const e = { f: ceilF(f), gain: units * unit + flat, units, bullets, phase, seq: seq++ };
+    const e = { f: ceilF(f), gain: units * (n.rate * multNow()) + flat, units, bullets, phase, seq: seq++ };
     buf.push(e);
     return e;
   };
@@ -119,14 +129,15 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     : live ? magazine(n.ammo, { ...cfg, ammoParts: [...(cfg.ammoParts || (cfg.ammoPct ? [cfg.ammoPct] : [])), ...(live.ammoParts?.() || [])] }) + (live.ammoFlat?.() || 0)
     : magazine(n.ammo, cfg);
   /* 재장전 속도 합이 100% 를 넘으면 즉시 재장전으로 본다 (최소 1프레임) */
-  const reloadNow = () => Math.max(1, ceilF(n.reload * FPS * (1 - ((cfg.reloadPct || 0) + (live?.reload?.() || 0)) / 100)));
+  const reloadNow = () => live?.reloadFrames?.() ?? reloadSpan(n.reload, cfg.reloadPct || 0, n.clip ?? 100, ammoMaxNow());
+  const load = () => { if (!st.keepAmmo || !(st.ammo > 0)) st.ammo = ammoMaxNow(); };
   /* 엄폐 모션 (진단용 cfg.coverMotion = {pre, post, shift}): 엄폐마다 들어가는 모션 post f 와 나오는 모션 pre f 를 엄폐 구간에 붙인다 */
   const CM = cfg.coverMotion;
   const motion = CM ? (CM.pre || 0) + (CM.post || 0) : 0;
   const motionShift = CM?.shift ? motion : 0;   // shift: 사격 재개도 모션만큼 늦춘다
 
   const p = rule.periodic;
-  if (p) for (let t0 = start + p.first; t0 <= horizon; t0 += p.every) for (const o of p.offsets) add(t0 + o, p.units, 0, 0, 1);
+  if (p && !st.resumed) for (let t0 = start + p.first; t0 <= horizon; t0 += p.every) for (const o of p.offsets) add(t0 + o, p.units, 0, 0, 1);
   /* 무기 변경 '장탄 수 무한' 동안은 탄을 쓰지 않는다 */
   const spend = n0 => (live?.infinite?.() ? 0 : n0);
   yield* flush();
@@ -136,7 +147,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
        탄창을 비우면 재장전한 뒤 예열부터 다시 한다. */
     const mult = rule.hits || 1;
     let f = start, rpm = n.rof0, fired = 0;
-    st.ammo = ammoMaxNow();
+    load();
     while (f <= horizon) {
       st.t = ceilF(f);
       yield WAIT;
@@ -146,7 +157,9 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
       if (cfg.bastion && ++fired % BASTION_EVERY === 0) st.ammo += cfg.bastion;
       yield* flush();
       st.t = ceilF(f) + 1;
+      st.phase = 'decide';
       yield WAIT;
+      st.phase = 'shoot';
       if (st.ammo <= 0) {
         const reloadFrames = reloadNow();
         st.ammo = ammoMaxNow();
@@ -185,19 +198,21 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     : rule.land ?? (n.weapon === 'RL' && rule.first == null ? landDelay(pos, side) : 0);
 
   const hitsPerShot = rule.hits ?? baseUnits(n);
-  const flat = atLevel(rule.flat, cfg.skills);
+  const flat = atLevel(own.flat, cfg.skills);
   const interval = charged ? 0 : (rule.interval ?? autoInterval(n.rof));
   const everyHits = rule.everyHits || [];
   const everyShots = rule.everyShots || [];
   const hitCounters = everyHits.map(() => 0);
   /* firstWait: 첫 차지 뒤 사격까지 고정 대기 (레이븐·A2 실측 첫 사격에서 데이터 차지를 뺀 나머지) */
   let t = start + (charged ? (rule.first ?? chargeFrames([]) + (rule.firstWait || 0)) : (rule.first ?? 0));
-  st.ammo = ammoMaxNow();
+  load();
   let shots = 0, fired = 0;
   let dotStart = null;
   const dot = rule.dot || rule.dotAfterHits;
   const startDot = f0 => {
     dotStart = f0;
+    if (st.dotOn) return;
+    st.dotOn = true;
     for (let f = dotStart + dot.every; f <= horizon; f += dot.every) add(f, dot.units, 0, 0, 2);
   };
 
@@ -223,8 +238,8 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     });
 
     const landed = seq0.reduce((sum, [, u]) => sum + u, 0);
-    if (shots === 1 && rule.firstExtra) add(t + land, rule.firstExtra);
-    if (rule.firstShotsExtra && shots <= rule.firstShotsExtra.n) add(t + land, rule.firstShotsExtra.units);
+    if (shots === 1 && rule.firstExtra && !st.resumed) add(t + land, rule.firstExtra);
+    if (rule.firstShotsExtra && !st.resumed && shots <= rule.firstShotsExtra.n) add(t + land, rule.firstShotsExtra.units);
     everyHits.forEach((rowRule, i) => {
       hitCounters[i] += landed;
       while (hitCounters[i] >= rowRule.n) {
@@ -252,7 +267,7 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
       const count = magazine(s.count, cfg);
       for (let k = 1; k <= count; k++) {
         const e = add(t + land + k * s.every, 0, 0, 1);
-        if (e) { e.gain = s.gain * gaugeMult; e.streamPct = atLevel(s.pct, cfg.skills) / 100; }
+        if (e) { e.gain = s.gain * multNow(); e.streamPct = atLevel(s.pct, cfg.skills) / 100; e.streamFirst = k === 1; e.streamLast = k === count; }
       }
     }
     if (dot && dotStart == null) {
@@ -272,14 +287,16 @@ export function* shotStream(data, rid, cfg, pos, side, horizon = HORIZON, live =
     }
 
     /* 다음 사격은 한 프레임 뒤에 정한다 - 이번 사격의 탄환 충전(스킬)이 먼저 들어가야 재장전 여부가 맞다 */
-    st.t = ceilF(t) + 1;
+    st.t = ceilF(t) + 1 + (st.landWait && !rule.rampGaps && rule.cycle == null ? ceilF(land) : 0);
+    st.phase = 'decide';
     yield WAIT;
+    st.phase = 'shoot';
     const extra = [];
-    if (rule.chargeAfterFirst) extra.push(atLevel(rule.chargeAfterFirst, cfg.skills));
+    if (own.chargeAfterFirst) extra.push(atLevel(own.chargeAfterFirst, cfg.skills));
     if (rule.chargeRamp) extra.push(rule.chargeRamp * Math.min(shots, 4));
-    if (rule.chargeStack) {
-      const v = atLevel(rule.chargeStack, cfg.skills);
-      for (let i = 0; i < Math.min(shots, rule.chargeStack.max); i++) extra.push(v);
+    if (own.chargeStack) {
+      const v = atLevel(own.chargeStack, cfg.skills);
+      for (let i = 0; i < Math.min(shots, own.chargeStack.max); i++) extra.push(v);
     }
     /* rampGaps: 차지 속도 옵션이 없을 때 실측한 풀 차지 사이 간격(N발째 -> N+1발째). 옵션이 있으면 그 몫만큼 당긴다. */
     const measured = rule.rampGaps?.[shots - 1];

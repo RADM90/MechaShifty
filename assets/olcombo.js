@@ -1,5 +1,5 @@
 /* 장탄·차속 조합 탭 - 오버로드 장탄/차속 옵션 1-4줄로 도달할 수 있는 목표 수치와, 그 수치를 만드는 단계 조합을 모두 보여준다.
-   장탄은 기본 장탄 수별 발 수, 차속은 정수 % 로 센다. 반올림은 옵션작 탭과 같은 effValue(같은 단계 묶음마다 반올림)를 쓴다. */
+   장탄은 기본 장탄 수별 발 수, 차속은 기본 차지 시간별 감소 시간(0.01초)으로 센다. 반올림은 옵션작 탭과 같은 effValue(같은 단계 묶음마다 반올림)를 쓴다. */
 
 import { effValue } from './nipago/effective.js';
 import { optionLabel } from './cp.js';
@@ -107,7 +107,7 @@ function collOptions() {
 }
 
 /* ── 모드별 규칙 ──────────────────────────────────────────── */
-/* cfg 는 effValue 입력. 장탄은 기본 장탄 x % 를 발로, 차속은 % 를 정수로 반올림한다. */
+/* cfg 는 effValue 입력. 장탄은 기본 장탄 x % 를 발로, 차속은 기본 차지 시간 x % 를 0.01초로 반올림한다. */
 const MODES = {
   ammo: {
     opt: '장탄',
@@ -119,13 +119,16 @@ const MODES = {
   },
   charge: {
     opt: '차속',
-    cfg: () => ({ kind: 'charge', model: 'pct' }),
+    cfg: g => ({ kind: 'charge', model: 'time', C: g.key }),
     base: () => 0,
     groupLabel: g => t('oc.sec', g.key.toFixed(1)),
-    show: v => v + '%',
-    big: v => v + '%',
+    show: v => cut(v),
+    big: v => cut(v),
   },
 };
+
+/* 차지 시간 감소량 (0.01초 단위 정수) */
+const cut = v => t('oc.sec', '-' + (v / 100).toFixed(2));
 
 /* 옵션 줄 묶음 하나(bp)를 반올림한 기여. 큐브·소장품도 각각 한 묶음이다. */
 const part = (cfg, bp) => effValue(cfg, [1], [bp]).value;
@@ -285,7 +288,7 @@ function renderGroups(root, mode, g) {
   bp.forEach(b => rowPct.appendChild(el('td', null, pct(b))));
   const rowOne = el('tr');
   rowOne.appendChild(el('th', null, t(mode === 'ammo' ? 'oc.oneLineAmmo' : 'oc.oneLineCharge')));
-  bp.forEach(b => rowOne.appendChild(el('td', null, mode === 'ammo' ? `+${part(cfg, b)}` : `${part(cfg, b)}%`)));
+  bp.forEach(b => rowOne.appendChild(el('td', null, mode === 'ammo' ? `+${part(cfg, b)}` : cut(part(cfg, b)))));
   const thead = el('thead'); thead.appendChild(head);
   const tbody = el('tbody'); tbody.append(rowPct, rowOne);
   tbl.append(thead, tbody);
@@ -304,8 +307,8 @@ function renderGroups(root, mode, g) {
     b.onclick = () => {
       if (x === g) return;
       S.g[mode] = x.key;
-      /* 차속 정수 % 는 기본 차지 시간과 상관없으므로 고른 목표를 유지한다 */
-      if (mode === 'ammo') S.v.ammo = null;
+      /* 기본 수치가 바뀌면 도달 값도 바뀌므로 목표를 다시 고르게 한다 */
+      S.v[mode] = null;
       save(); paint(root);
     };
     chips.appendChild(b);
@@ -365,7 +368,7 @@ function renderCombo(mode, g, vm, add) {
   if (mode === 'ammo') {
     meta = t('oc.headAmmo', g.key, v - g.key - add, add);
   } else {
-    const time = g.key * (1 - v / 100);
+    const time = Math.max(0, g.key - v / 100);
     meta = t('oc.headCharge', g.key.toFixed(1), time.toFixed(2), (1 / time).toFixed(2), (1 / g.key).toFixed(2));
   }
   head.appendChild(el('span', 'oc-meta', `${meta} · ${t('oc.combos', list.length)}`));
@@ -388,7 +391,7 @@ function renderCombo(mode, g, vm, add) {
   }
   const ex = extras(mode, g);
   if (ex.length) {
-    const unit = x => mode === 'ammo' ? t('oc.plusShots', x) : `+${x}%`;
+    const unit = x => mode === 'ammo' ? t('oc.plusShots', x) : cut(x);
     box.appendChild(el('div', 'oc-dim',
       `${t('oc.always')} : ${ex.map(e => `${e.label} ${pct(e.bp)} (${unit(part(cfg, e.bp))})`).join(' + ')}`));
   }

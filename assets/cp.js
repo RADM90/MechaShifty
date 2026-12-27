@@ -95,9 +95,9 @@ export const optionFullLabel = (name, lang) =>
   (OPTION_FULL[lang] || OPTION_FULL.ko)[name] || optionLabel(name, lang);
 
 /* ── 오버로드 옵션 종합 ─────────────────────────────────────────
-   계산기 탭과 옵션작 탭이 같은 규칙으로 합친다. 차속·장탄만 같은 단계끼리 먼저 더해 정수 % 로 반올림한 뒤 더하고
-   (nipago/effective.js 의 % 모델과 같다), 나머지 옵션은 원표 값을 소수점까지 그대로 더한다. */
-export const OL_ROUNDED = ['차속', '장탄'];
+   계산기 탭과 옵션작 탭이 같은 규칙으로 합친다. 장탄만 같은 단계끼리 먼저 더해 정수 % 로 반올림한 뒤 더하고, 나머지는 소수점까지 더한다.
+   차속은 % 가 아니라 줄어드는 차지 시간을 묶음마다 0.01초로 반올림하므로(실측 2026-12-11) 여기서는 % 를 그대로 둔다. */
+export const OL_ROUNDED = ['장탄'];
 /* 종합을 늘어놓는 순서 - 계산기·옵션작 탭 공통. 장비 한 부위 안의 상/중/하단 순서와는 별개다. */
 export const OL_ORDER = ['우코', '공증', '장탄', '크확', '크댐', '차속', '명중', '방어', '차댐'];
 export const olRank = name => { const i = OL_ORDER.indexOf(name); return i < 0 ? OL_ORDER.length : i; };
@@ -135,7 +135,7 @@ export function olTotals(lines, valueOf) {
   return out.sort((a, b) => olRank(a.name) - olRank(b.name) || b.steps - a.steps);
 }
 
-/* 차속·장탄은 정수 %, 나머지는 소수 2자리. */
+/* 장탄은 정수 %, 나머지는 소수 2자리. */
 export const olPct = o => (o.rounded ? Math.round(o.total * 100) + '%' : (o.total * 100).toFixed(2) + '%');
 
 /* 돌파·코강 등급과 장비 등급도 데이터 키가 한국어 문자열이다('3돌'·'오버로드'). */
