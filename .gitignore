@@ -17,8 +17,11 @@ data/raw/combat
 # tools/ 사용법 문서. tools/ 와 함께 로컬에만 둔다.
 UPDATE_METHOD.md
 
-# Claude Code 로컬 설정
+# 로컬 설정
 .claude/
+PRODUCT.md
+DESIGN.md
+.impeccable/
 
 # OS 잡파일
 .vscode/
