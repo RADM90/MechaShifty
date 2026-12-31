@@ -3,12 +3,15 @@
    postMessage 는 출처(origin)를 확인하고, 준비 신호도 blablalink origin 으로만 보낸다. */
 
 import { optionLabel, gradeLabel, tierLabel, TIERS as ALL_TIERS } from './cp.js';
+import { showToast, hideToast, tipButton, rove, rowKeys } from './ui.js';
+import { readText, writeText, diskText, onExternal } from './store.js';
 
 const STORE = 'cp.roster';
 const SCHEMA = 'mechashifty.roster/2';
 /* 수집 스크립트가 도는 곳. */
 const SENDERS = ['https://www.blablalink.com', 'https://blablalink.com'];
 const MAX_NIKKES = 600;
+const MAX_BYTES = 5 * 1024 * 1024;      // 전체 니케 자료도 1MB 를 넘지 않는다
 
 const SLOTS = ['머리', '몸', '팔', '다리'];
 const GRADE = /^(?:[0-3]돌|[1-7]코강)$/;
@@ -118,16 +121,49 @@ export function stampText(s) {
     + ` ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+/* ── 예시 계정 ────────────────────────────────────────────────
+   자료를 불러오기 전에 화면을 살펴보는 용도다. 실제 계정 값이 아니고 저장하지도 않는다. */
+const SAMPLE_ROWS = [
+  ['7코강', 412, 'SR', '15', 12, ['오버로드', 5, ['우코', 12, '공증', 11, '장탄', 9]]],
+  ['3돌', 412, 'SR', '15', 10, ['오버로드', 5, ['우코', 11, '공증', 8]]],
+  ['1코강', 412, 'SR', '10', 10, ['오버로드', 3, ['공증', 10, '크댐', 7]]],
+  ['2돌', 412, 'R', '5', 7, ['9티어_기업', 5, []]],
+  ['3돌', 340, 'SR', '5', 7, ['오버로드', 0, ['장탄', 8]]],
+  ['0돌', 340, 'none', '0', 5, ['9티어_기업', 3, []]],
+  ['1돌', 200, 'none', '0', 0, ['9티어_일반', 5, []]],
+  ['0돌', 200, 'R', '3', 0, ['9티어_일반', 0, []]],
+];
+function sampleRoster(nikkes) {
+  const pool = nikkes.filter(n => n.rarity === 'SSR' && n.name_code).slice(0, SAMPLE_ROWS.length);
+  return parseRoster({
+    schema: SCHEMA, generated_at: '', account: { synchro_level: 412 },
+    research: { common: 180, class: { Attacker: 130, Defender: 110, Supporter: 120 },
+      corporation: { ELYSION: 90, MISSILIS: 90, TETRA: 90, PILGRIM: 70, ABNORMAL: 60 } },
+    nikkes: pool.map((n, i) => {
+      const [grade, level, kind, step, cube, [tier, enhance, opts]] = SAMPLE_ROWS[i];
+      const options = [];
+      for (let k = 0; k < opts.length; k += 2) options.push({ name: opts[k], level: opts[k + 1], pos: k / 2 + 1 });
+      return { name_code: n.name_code, level, grade, bond: 30 - i * 3, skills: { s1: 10 - i, s2: 10 - i, burst: 10 - i },
+        cube: { tid: cube ? 1000303 : null, level: cube }, collection: { kind, level: step },
+        gear: SLOTS.map(slot => ({ slot, tier, enhance, corp: n.corporation, options })) };
+    }),
+  });
+}
+
 /* ── 검증 ─────────────────────────────────────────────────────
    바깥에서 들어온 JSON 이라 형태를 믿지 않는다. */
 export function parseRoster(raw) {
-  const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  let data = raw;
+  if (typeof raw === 'string' && raw.length > MAX_BYTES) throw new Error('big');
+  if (typeof raw === 'string') { try { data = JSON.parse(raw); } catch { throw new Error('json'); } }
   if (!data || data.schema !== SCHEMA) throw new Error('schema');
   if (!Array.isArray(data.nikkes) || !data.nikkes.length) throw new Error('empty');
   if (data.nikkes.length > MAX_NIKKES) throw new Error('size');
 
   const acc = data.account || {};
   const res = data.research || {};
+  const nikkes = data.nikkes.map(cleanEntry).filter(Boolean);
+  if (!nikkes.length) throw new Error('empty');
   return {
     schema: SCHEMA,
     generated_at: String(data.generated_at || '').slice(0, 40),
@@ -148,9 +184,14 @@ export function parseRoster(raw) {
       class: pickLevels(res.class),
       corporation: pickLevels(res.corporation),
     },
-    nikkes: data.nikkes.map(cleanEntry).filter(Boolean),
+    nikkes,
   };
 }
+
+/* 받은 자료에 적힌 니케 수 - 형식이 맞지 않아 제외한 수를 알릴 때 쓴다 */
+const sentCount = raw => {
+  try { return (typeof raw === 'string' ? JSON.parse(raw) : raw).nikkes.length; } catch { return 0; }
+};
 
 function pickLevels(obj) {
   const out = {};
@@ -241,13 +282,11 @@ export function toInput(entry, nikke, research, bondMax) {
 
 /* ── 저장 ─────────────────────────────────────────────────────
    내 계정 데이터라 서버로 보내지 않는다. */
-const save = data => {
-  try { localStorage.setItem(STORE, JSON.stringify(data)); } catch { /* 용량 초과 등 */ }
-};
-const drop = () => { try { localStorage.removeItem(STORE); } catch { /* 무시 */ } };
+let seen = diskText(STORE);          // 이 탭이 마지막으로 읽거나 쓴 저장값 - 다르면 다른 탭이 바꾼 것이다
+const store = text => { writeText(STORE, text); seen = diskText(STORE); };
 function restore() {
   try {
-    const s = localStorage.getItem(STORE);
+    const s = readText(STORE);
     return s ? parseRoster(s) : null;
   } catch { return null; }
 }
@@ -256,8 +295,7 @@ function restore() {
    계정 자료는 크지 않지만 탭을 그릴 때마다 읽지 않게, 저장된 문자열이 같으면 지난번 결과를 쓴다. */
 let rosterCache = { raw: null, data: null };
 function cachedRoster() {
-  let raw = null;
-  try { raw = localStorage.getItem(STORE); } catch { return null; }
+  const raw = readText(STORE);
   if (!raw) return null;
   if (rosterCache.raw !== raw) {
     let data = null;
@@ -298,14 +336,26 @@ export function rosterCubes(nikke) {
 /* ── 탭 간 수신 ───────────────────────────────────────────────
    수집 스크립트가 이 페이지를 열면, 우리가 준비됐다고 알린 뒤 답신을 받는다. */
 let listening = false;
-function listen(onData) {
+let active = null;                   // 지금 화면에 있는 패널 { receive, reload, isSample }
+function listen() {
   if (listening) return;
   listening = true;
   window.addEventListener('message', e => {
     if (!SENDERS.includes(e.origin)) return;
     const d = e.data;
     if (!d || d.type !== 'MECHASHIFTY_ROSTER') return;
-    try { onData(parseRoster(d.payload)); } catch { onData(null); }
+    let fresh = null, error = null;
+    try { fresh = parseRoster(d.payload); } catch (err) { error = err; }
+    active.receive(fresh, sentCount(d.payload), error);
+  });
+  /* 다른 탭에서 계정 자료를 바꾸거나 지웠을 때 */
+  onExternal(STORE, () => {
+    const now = diskText(STORE);
+    if (now === seen) return;
+    seen = now;
+    if (active.isSample() || readText(STORE) !== now) return;      // 예시를 보는 중이거나, 이 탭에 저장하지 못한 자료가 있다
+    hideToast('roster');
+    active.reload(true);
   });
 
   const opener = window.opener;
@@ -330,8 +380,13 @@ export const CHIP_AXES = {
 
 export function renderImport(root, ctx) {
   const t = ctx.t;
+  seen = diskText(STORE);
   let data = restore();
   let filter = '';
+  let sample = false;         // 예시 계정을 보고 있다
+  let current = null;         // 계산기에 올려 둔 니케 rid
+  const narrow = matchMedia('(max-width: 1125px)');
+  let chipsOpen = false;
   let cubePick = '';          // '' 전체 · '0' 미착용 · 그 외 tid
   let status = null;          // {text, bad}
   let redrawRows = null;      // 목록 본문만 다시 그리는 함수
@@ -341,21 +396,80 @@ export function renderImport(root, ctx) {
   const paint = () => {
     root.textContent = '';
     root.appendChild(account());
-    root.appendChild(table());
+    root.appendChild(data ? table() : guide());
+    markCurrent();
   };
+  if (narrow.addEventListener) narrow.addEventListener('change', () => { if (root.isConnected && data) paint(); });
 
-  const accept = (fresh, from) => {
-    if (!fresh) { status = { text: t('im.bad'), bad: true }; paint(); return; }
+  /* 실패는 상태 줄만 고친다 - 붙여넣은 내용과 입력칸을 그대로 두어야 다시 고쳐 넣을 수 있다 */
+  const fail = err => {
+    const why = ['json', 'schema', 'empty', 'size', 'big'].includes(err?.message) ? err.message : 'read';
+    status = { text: t('im.bad_' + why), bad: true };
+    drawStatus();
+  };
+  /* 불러오기 줄에서 누른 단추는 다시 그리면서 사라진다 - 화면에 보이는 다음 단추로 포커스를 옮긴다 */
+  const refocus = had => {
+    if (!had || document.activeElement !== document.body) return;
+    [...document.querySelectorAll('.cp-arrive button, .cp-importBtns .btn-reset')].find(n => n.getClientRects().length)?.focus({ preventScroll: true });
+  };
+  const holds = () => root.contains(document.activeElement);
+  const accept = (fresh, from, sent) => {
+    const had = holds();
+    const text = JSON.stringify(fresh), was = restore(), wasText = readText(STORE);
+    const undo = was && JSON.stringify(was) !== text ? ctx.snapshot() : null;
+    const skipped = sent - fresh.nikkes.length;
     data = fresh;
-    save(fresh);
-    status = { text: t('im.received', fresh.nikkes.length, from), bad: false };
+    sample = false;
+    store(text);
+    status = { text: t('im.received', fresh.nikkes.length, from) + (skipped > 0 ? ' ' + t('im.skipped', skipped) : ''), bad: false };
     /* 콘솔은 계정 값이라, 불러오자마자 지금 고른 니케 기준으로 채워 준다. */
     ctx.applyResearch(fresh.research);
     paint();
     ctx.onAccount();          // 지휘관 줄(싱크로·콘솔)도 새 계정 값으로
+    refocus(had);
+    if (!undo) return;
+    const older = Date.parse(fresh.generated_at) < Date.parse(was.generated_at);
+    offerUndo(t(older ? 'im.replacedOld' : 'im.replaced', stampText(was.generated_at), stampText(fresh.generated_at)), wasText, undo);
+  };
+  /* 되돌리기는 그때 화면에 있는 패널에 적용한다 - 언어를 바꾸면 패널이 새로 만들어진다 */
+  const offerUndo = (text, wasText, undo) => showToast(text, { key: 'roster', action: t('np.undoDo'), close: t('ui.close'), onAction: () => {
+    store(wasText);
+    undo();
+    active.reload();
+  } });
+  /* 저장된 자료를 다시 읽어 그린다. 붙여 넣던 내용은 지킨다 */
+  const reload = other => {
+    const had = holds();
+    const draft = root.querySelector('.cp-importPaste textarea')?.value;
+    data = restore();
+    sample = false;
+    status = other ? { text: t(data ? 'im.synced' : 'im.syncedGone'), bad: false } : null;
+    if (data) ctx.applyResearch(data.research); else ctx.onGone();
+    paint();
+    if (draft != null) openPaste(draft);
+    ctx.onAccount();
+    refocus(had);
+  };
+  const showSample = () => {
+    const had = holds();
+    data = sampleRoster(ctx.nikkes);
+    sample = true;
+    status = null;
+    ctx.applyResearch(data.research, true);
+    paint();
+    ctx.onAccount();
+    refocus(had);
+  };
+  const clearAll = () => {
+    if (sample) { reload(); return; }
+    const wasText = readText(STORE), undo = ctx.onClear();
+    store(null);
+    reload();
+    offerUndo(t('im.cleared'), wasText, undo);
   };
 
-  listen(fresh => accept(fresh, t('im.fromScript')));
+  active = { receive: (fresh, sent, err) => (fresh ? accept(fresh, t('im.fromScript'), sent) : fail(err)), reload, isSample: () => sample };
+  listen();
   if (data) ctx.applyResearch(data.research);
 
   /* ── 계정 줄 ────────────────────────────────────────────────
@@ -373,7 +487,8 @@ export function renderImport(root, ctx) {
     };
     if (data) {
       /* 계정 생성 시각은 전초기지 탭 타워 카드만 쓰므로 여기서는 보여주지 않는다. */
-      add(t('im.collected'), stampText(data.generated_at));
+      if (sample) facts.appendChild(el('span', 'cp-sampleTag', t('im.sampleOn')));
+      else add(t('im.collected'), stampText(data.generated_at));
     } else {
       facts.appendChild(el('span', 'cp-acctEmpty', t('im.desc')));
     }
@@ -381,12 +496,60 @@ export function renderImport(root, ctx) {
     top.appendChild(buttons());
     box.appendChild(top);
 
-    if (status) {
-      box.appendChild(el('p', 'cp-importStatus' + (status.bad ? ' cp-warn' : ''), status.text));
-    }
+    const line = el('p', 'cp-importStatus');
+    line.setAttribute('role', 'status');
+    box.appendChild(line);
+    drawStatus(line);
     return box;
   }
+  function drawStatus(line = root.querySelector('.cp-importStatus')) {
+    line.hidden = !status;
+    line.textContent = status ? status.text : '';
+    line.classList.toggle('cp-warn', !!status?.bad);
+  }
 
+  /* 자료가 없을 때 목록 자리에 두는 안내 - 불러오는 순서 세 단계와 예시 보기 */
+  function guide() {
+    const box = el('section', 'cp-guide');
+    box.appendChild(el('h3', null, t('im.stepsTitle')));
+    const ol = el('ol');
+    for (const k of ['im.step1', 'im.step2', 'im.step3']) ol.appendChild(el('li', null, t(k)));
+    box.appendChild(ol);
+    const row = el('div', 'cp-guideBtns');
+    const link = el('a', 'cp-guideMain', t('im.guide'));
+    link.href = guideUrl(); link.target = '_blank'; link.rel = 'noopener noreferrer';
+    const b = el('button', 'btn-reset', t('im.sample'));
+    b.type = 'button';
+    b.onclick = showSample;
+    row.append(link, b);
+    box.appendChild(row);
+    return box;
+  }
+  /* 안내서는 언어별로 파일이 갈려 있다 (한국어가 USER_GUIDE.md, 나머지는 접미사). */
+  function guideUrl() {
+    return `https://github.com/RADM90/MechaShifty/blob/main/userscript/${ctx.lang === 'ko' ? 'USER_GUIDE.md' : `USER_GUIDE.${ctx.lang}.md`}`;
+  }
+
+  function openPaste(text = '') {
+    const opened = root.querySelector('.cp-importPaste textarea');
+    if (opened) { opened.focus(); return; }
+    const wrap = el('div', 'cp-importPaste');
+    const ta = el('textarea');
+    ta.rows = 3;
+    ta.value = text;
+    ta.placeholder = t('im.pasteHint');
+    ta.setAttribute('aria-label', t('im.pasteHint'));
+    const ok = el('button', 'btn-reset', t('im.pasteOk'));
+    ok.type = 'button';
+    ok.onclick = () => {
+      let fresh;
+      try { fresh = parseRoster(ta.value.trim()); } catch (err) { fail(err); ta.focus(); return; }
+      accept(fresh, t('im.fromPaste'), sentCount(ta.value));
+    };
+    wrap.append(ta, ok);
+    root.querySelector('.cp-account').appendChild(wrap);
+    ta.focus();
+  }
 
   function buttons() {
     const btns = el('div', 'cp-importBtns');
@@ -398,8 +561,9 @@ export function renderImport(root, ctx) {
     file.onchange = () => {
       const f = file.files && file.files[0];
       if (!f) return;
-      f.text().then(text => accept(parseRoster(text), f.name)).catch(() => accept(null));
       file.value = '';
+      if (f.size > MAX_BYTES) { fail(new Error('big')); return; }
+      f.text().then(text => accept(parseRoster(text), f.name, sentCount(text))).catch(fail);
     };
     const open = el('button', 'btn-reset', t('im.file'));
     open.type = 'button';
@@ -408,40 +572,24 @@ export function renderImport(root, ctx) {
 
     const paste = el('button', 'btn-reset', t('im.paste'));
     paste.type = 'button';
-    paste.onclick = () => {
-      if (root.querySelector('.cp-importPaste')) return;
-      const wrap = el('div', 'cp-importPaste');
-      const ta = el('textarea');
-      ta.rows = 3;
-      ta.placeholder = t('im.pasteHint');
-      const ok = el('button', 'btn-reset', t('im.pasteOk'));
-      ok.type = 'button';
-      ok.onclick = () => {
-        try { accept(parseRoster(ta.value.trim()), t('im.fromPaste')); } catch { accept(null); }
-      };
-      wrap.append(ta, ok);
-      btns.closest('.cp-account').appendChild(wrap);
-      ta.focus();
-    };
+    paste.onclick = () => openPaste();
     btns.appendChild(paste);
 
-    /* 자료를 한 번이라도 불러온 사람은 이미 설치를 끝낸 사람이다. */
-    const guide = el('a', data ? 'cp-importHelp' : 'cp-importLink',
-      data ? '?' : `${t('im.guide')} →`);
-    /* 안내서는 언어별로 파일이 갈려 있다 (한국어가 USER_GUIDE.md, 나머지는 접미사). */
-    const guideFile = ctx.lang === 'ko' ? 'USER_GUIDE.md' : `USER_GUIDE.${ctx.lang}.md`;
-    guide.href = `https://github.com/RADM90/MechaShifty/blob/main/userscript/${guideFile}`;
-    guide.target = '_blank';
-    guide.rel = 'noopener noreferrer';
-    guide.title = data ? `${t('im.guide')}\n${t('im.local')}` : t('im.local');
-    guide.setAttribute('aria-label', t('im.guide'));
-    btns.appendChild(guide);
+    /* 자료가 없을 때의 설치 안내는 아래 단계 안내에 있다 */
+    if (data && !sample) {
+      const help = el('a', 'cp-importLink', t('im.guideShort'));
+      help.href = guideUrl();
+      help.target = '_blank';
+      help.rel = 'noopener noreferrer';
+      help.title = `${t('im.guide')}\n${t('im.local')}`;
+      btns.appendChild(help);
+    }
 
     if (data) {
-      const clear = el('button', 'btn-reset', t('im.clear'));
+      const clear = el('button', 'btn-reset', t(sample ? 'im.sampleOff' : 'im.clear'));
       clear.type = 'button';
-      clear.title = t('im.clearTitle');
-      clear.onclick = () => { drop(); data = null; status = null; paint(); ctx.onAccount(); };
+      if (!sample) clear.title = t('im.clearTitle');
+      clear.onclick = clearAll;
       btns.appendChild(clear);
     }
     return btns;
@@ -461,7 +609,7 @@ export function renderImport(root, ctx) {
     const out = [];
     for (const n of ctx.nikkes) {
       const e = owned.get(n.rid);
-      const row = { nikke: n, entry: e || null, name: ctx.nameOf(n), cp: null, adj: [], ol: null };
+      const row = { nikke: n, entry: e || null, name: ctx.nameOf(n), cp: null, adj: [], ol: null, step: null };
       if (e) {
         row.input = toInput(e, n, data.research, ctx.bondMax);
         /* 우공합은 칸에도 정렬에도 쓰인다. */
@@ -470,6 +618,7 @@ export function renderImport(root, ctx) {
         if (cur) {
           row.cp = cur.cp;
           row.adj = ctx.levels.map(lv => ctx.cpOf(row.input, lv));
+          row.step = ctx.bestStep(row.input);
         }
       }
       out.push(row);
@@ -511,6 +660,8 @@ export function renderImport(root, ctx) {
     const bar = el('div', 'cp-chipBar');
     for (const [axis, codes] of Object.entries(CHIP_AXES)) {
       const group = el('div', 'cp-chipGroup');
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', t('ax.' + axis));
       for (const code of codes) {
         const b = el('button', 'chip chip-ic');
         b.type = 'button';
@@ -526,6 +677,7 @@ export function renderImport(root, ctx) {
         };
         group.appendChild(b);
       }
+      rove(group, '.chip');
       bar.appendChild(group);
     }
     return bar;
@@ -547,6 +699,7 @@ export function renderImport(root, ctx) {
       if (!seen.has(tid)) seen.set(tid, cubeInfo(tid)?.short || '#' + tid);
     }
     const s = el('select', 'cp-cubeSel');
+    s.setAttribute('aria-label', t('im.colCube'));
     const opt = (value, label) => {
       const o = el('option', null, label);
       o.value = value;
@@ -613,6 +766,16 @@ export function renderImport(root, ctx) {
     return td;
   }
 
+  /* 다음 한 단계에 전투력이 가장 많이 오르는 항목과 그 양. 더 올릴 것이 없으면 '최대' */
+  function stepCell(s) {
+    const td = el('td', 'num cp-rStep');
+    if (!s) { td.textContent = '-'; return td; }
+    if (!s.kind) { td.textContent = t('cp.marginMax'); return td; }
+    td.append(el('small', null, t('im.next_' + s.kind)), ' ', '+' + kfmt(s.gain));
+    td.title = '+' + fmt(s.gain);
+    return td;
+  }
+
   const cpCell = (v, cls) => {
     const td = el('td', cls, kfmt(v));
     if (v != null) td.title = fmt(v);          // 줄인 표기라 정확한 값은 hover 로
@@ -640,12 +803,24 @@ export function renderImport(root, ctx) {
     q.title = t('ui.search');        // 칸이 좁아 초성·별명이 된다는 안내는 hover 로
     q.value = filter;
     q.oninput = () => { filter = q.value; redrawRows(); };
-    bar.append(q, chips(), cubeSelect());
+    q.setAttribute('aria-label', t('im.filter'));
+    /* 폰에서는 칩과 큐브 선택을 접어 둔다 */
+    const more = el('button', 'btn-reset cp-chipToggle');
+    more.type = 'button';
+    const drawMore = () => {
+      const n = Object.values(sel).reduce((s, v) => s + v.size, 0) + (cubePick ? 1 : 0);
+      more.textContent = t('im.chips', n);
+      more.setAttribute('aria-expanded', String(chipsOpen));
+      bar.classList.toggle('is-open', chipsOpen);
+    };
+    more.onclick = () => { chipsOpen = !chipsOpen; drawMore(); };
+    drawMore();
+    bar.append(q, more, chips(), cubeSelect());
     box.appendChild(bar);
 
     /* 왼쪽은 키운 정도(돌파·소장품·호감도·스킬·장비·큐브·우공합), 오른쪽은 전투력(레벨·현재·Lv.40·Lv.400). */
     const rank = (axis, v) => CHIP_AXES[axis].indexOf(v);
-    const cols = [
+    let cols = [
       { key: 'name', label: t('im.colNikke'), dir0: 1, val: r => r.name },
       { key: 'basic', label: t('im.colBasic'), dir0: 1,
         val: r => rank('burst', r.nikke.burst) * 10 + rank('element', r.nikke.element) },
@@ -659,11 +834,13 @@ export function renderImport(root, ctx) {
       // 2×2 장비 칸 읽는 법은 상시 노출할 내용이 아니라 열 머리 hover 로만
       { key: 'gear', label: t('im.colGear'), title: t('im.gearNote'),
         val: r => r.entry && gearRank(gearFor(r.entry.gear, r.nikke)) },
-      { key: 'cube', label: t('im.colCube'), cls: 'num',
+      { key: 'cube', label: t('im.colCube'),
         val: r => r.entry && r.entry.cube.level },
       /* 우코·공증이 하나도 없으면 칸은 '-' 지만 정렬로는 0 이다 - 가장 약한 쪽이라 오름차순 맨 앞이 맞다. */
       { key: 'olatk', label: t('im.colOlAtk'), cls: 'num', title: t('im.colOlAtkNote'),
         val: r => r.entry && (olSum(r.ol) || 0) },
+      { key: 'step', label: t('im.colStep'), cls: 'num', title: t('im.colStepNote', ctx.stepLevel),
+        val: r => r.step && r.step.gain },
       { key: 'level', label: t('im.colLevel'), cls: 'num', val: r => r.entry && r.entry.level },
       { key: 'cp', label: t('cp.cp'), cls: 'num', val: r => r.cp },
       ...ctx.levels.map((lv, i) => ({
@@ -671,6 +848,12 @@ export function renderImport(root, ctx) {
         val: r => (r.adj[i] ? r.adj[i].cp : null),
       })),
     ];
+    /* 좁은 화면은 앞쪽 몇 열만 보이므로 판단에 먼저 쓰는 열을 앞에 둔다 */
+    if (narrow.matches) {
+      const front = ['name', 'cp', 'step', 'grade'];
+      cols = [...front.map(k => cols.find(c => c.key === k)), ...cols.filter(c => !front.includes(c.key))];
+    }
+    bar.appendChild(tipButton(t('im.colHelp'), cols.filter(c => c.title && c.key !== 'coll').map(c => [c.label + ':', c.title]), t('ui.close')));
     const tbl = el('table', 'grid cp-rosterTable');
     const thead = el('thead'), hr = el('tr');
     thead.appendChild(hr);
@@ -678,13 +861,18 @@ export function renderImport(root, ctx) {
 
     /* 머리글은 정렬 화살표를 달고 있어 정렬이 바뀌면 다시 그린다. */
     const drawHead = () => {
+      const at = [...hr.children].findIndex(x => x.contains(document.activeElement));
       hr.textContent = '';
       for (const c of cols) {
-        const th = el('th', c.cls, c.label);
+        const th = el('th', c.cls);
+        th.scope = 'col';
+        const sortBtn = el('button', 'thbtn', c.label);
+        sortBtn.type = 'button';
+        th.appendChild(sortBtn);
         if (c.title) th.title = c.title;
         const on = sort.key === c.key;
         th.setAttribute('aria-sort', on ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none');
-        if (on) th.appendChild(el('span', 'arrow', sort.dir > 0 ? ' ▲' : ' ▼'));
+        if (on) sortBtn.appendChild(el('span', 'arrow', sort.dir > 0 ? ' ▲' : ' ▼'));
         th.onclick = () => {
           sort = on ? { key: c.key, dir: -sort.dir } : { key: c.key, dir: c.dir0 || -1 };
           drawHead();
@@ -692,13 +880,17 @@ export function renderImport(root, ctx) {
         };
         hr.appendChild(th);
       }
+      if (at >= 0) hr.children[at]?.firstChild.focus({ preventScroll: true });
     };
     drawHead();
     const tb = el('tbody');
+    rowKeys(tb);
     tbl.appendChild(tb);
 
     const foot = el('p', 'cp-rosterFoot');
+    foot.setAttribute('role', 'status');
     redrawRows = () => {
+      drawMore();
       tb.textContent = '';
       const col = cols.find(c => c.key === sort.key) || cols[0];
       /* 미보유는 어느 열로 정렬하든 맨 아래에 둔다 - 값이 하나도 없는 줄이 위로 올라오면 목록을 읽을 수 없다. */
@@ -712,56 +904,63 @@ export function renderImport(root, ctx) {
       for (const r of shown) {
         const has = !!r.entry;
         const tr = el('tr', 'cp-rosterRow' + (has ? '' : ' is-unowned'));
-        if (has) {
-          tr.tabIndex = 0;
-          tr.title = t('im.pick');
-          // 고른 니케에 맞는 콘솔 줄은 계산기가 다시 그리면서 같이 갈린다
-          const pick = () => ctx.onPick(JSON.parse(JSON.stringify(r.input)));
-          tr.onclick = pick;
-          tr.onkeydown = e => {
-            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); }
-          };
-        }
+        tr.dataset.rid = r.nikke.rid;
+        // 고른 니케에 맞는 콘솔 줄은 계산기가 다시 그리면서 같이 갈린다
+        if (has) tr.onclick = () => ctx.onPick(JSON.parse(JSON.stringify(r.input)));
 
         /* 이름은 열 폭에서 잘리므로(hover 로 전체) 오버스펙 도장은 그 바깥에 둔다. */
         const name = el('td', 'cp-rName');
         name.title = r.name;
         const nameBox = el('span', 'cp-rNameBox');
-        nameBox.appendChild(el('span', 'cp-rNameTxt', r.name));
+        /* 키보드는 이름 단추로, 마우스는 줄 어디든 누른다 (단추를 누른 것도 줄이 받는다) */
+        const nameEl = el(has ? 'button' : 'span', 'cp-rNameTxt' + (has ? ' rowbtn' : ''), r.name);
+        if (has) nameEl.type = 'button';
+        nameBox.appendChild(nameEl);
         const mark = ctx.overspecMark && ctx.overspecMark(r.nikke.corporation_sub_type);
         if (mark) nameBox.appendChild(mark);
         name.appendChild(nameBox);
-        tr.appendChild(name);
-        tr.appendChild(el('td')).appendChild(icons(r.nikke));
-
-        if (!has) {
-          // 미보유 - 계정에서 온 값이 하나도 없으므로 자리만 비워 둔다
-          for (let i = 2; i < cols.length; i++) tr.appendChild(el('td', 'num', '-'));
-          tb.appendChild(tr);
-          continue;
-        }
-        const sk = r.entry.skills;
-        tr.appendChild(gradeCell(r.entry.grade));
-        tr.appendChild(collCell(r.entry.collection));
-        tr.appendChild(bondCell(r.entry.bond));
-        tr.appendChild(el('td', 'cp-rSkill', `${sk.s1}/${sk.s2}/${sk.burst}`));
-        tr.appendChild(el('td')).appendChild(gearGrid(gearFor(r.entry.gear, r.nikke)));
-        tr.appendChild(cubeCell(r.entry.cube));
-        tr.appendChild(olAtkCell(r.ol));
-        tr.appendChild(el('td', 'num', String(r.entry.level)));
-        tr.appendChild(cpCell(r.cp, 'num cp-rCp'));
-        for (const a of r.adj) tr.appendChild(cpCell(a ? a.cp : null, 'num'));
+        const td = (cls, node) => { const x = el('td', cls); x.appendChild(node); return x; };
+        /* 미보유 - 계정에서 온 값이 하나도 없으므로 자리만 비워 둔다 */
+        const sk = has && r.entry.skills;
+        const cell = {
+          name: () => name,
+          basic: () => td(null, icons(r.nikke)),
+          grade: () => gradeCell(r.entry.grade),
+          coll: () => collCell(r.entry.collection),
+          bond: () => bondCell(r.entry.bond),
+          skills: () => el('td', 'cp-rSkill', `${sk.s1}/${sk.s2}/${sk.burst}`),
+          gear: () => td(null, gearGrid(gearFor(r.entry.gear, r.nikke))),
+          cube: () => cubeCell(r.entry.cube),
+          olatk: () => olAtkCell(r.ol),
+          step: () => stepCell(r.step),
+          level: () => el('td', 'num', String(r.entry.level)),
+          cp: () => cpCell(r.cp, 'num cp-rCp'),
+          ...Object.fromEntries(ctx.levels.map((lv, i) => ['adj' + lv, () => cpCell(r.adj[i] ? r.adj[i].cp : null, 'num')])),
+        };
+        for (const c of cols) tr.appendChild(has || c.key === 'name' || c.key === 'basic' ? cell[c.key]() : el('td', c.cls || null, '-'));
         tb.appendChild(tr);
       }
       if (!shown.length) {
         const tr = el('tr');
-        const td = el('td', 'empty', t('im.noMatch'));
+        const td = el('td', 'empty');
+        const on = [filter.trim() && `"${filter.trim()}"`, ...Object.entries(sel).flatMap(([axis, set]) => [...set].map(c => ctx.L(axis, c))),
+          cubePick && box.querySelector('.cp-cubeSel').selectedOptions[0].textContent].filter(Boolean);
+        const clear = el('button', 'btn-reset', t('im.noMatchReset'));
+        clear.type = 'button';
+        clear.onclick = () => {
+          filter = ''; cubePick = '';
+          for (const set of Object.values(sel)) set.clear();
+          paint();
+          root.querySelector('.cp-rosterBar input').focus({ preventScroll: true });
+        };
+        td.append(el('p', null, t('im.noMatch')), el('p', null, t('im.active', on.join(' · '))), clear);
         td.colSpan = cols.length;
         tr.appendChild(td);
         tb.appendChild(tr);
       }
       foot.textContent = t('im.shown', shown.length, owned, out.length)
         + (unknown ? ' · ' + t('im.unknown', unknown) : '');
+      markCurrent();
     };
     redrawRows();
 
@@ -772,11 +971,36 @@ export function renderImport(root, ctx) {
     return box;
   }
 
+  /* 계산기에 올려 둔 니케의 줄을 표시한다 */
+  function markCurrent() {
+    for (const tr of root.querySelectorAll('.cp-rosterRow')) {
+      const on = !!data && tr.dataset.rid === current;
+      tr.classList.toggle('is-picked', on);
+      if (on) tr.setAttribute('aria-current', 'true'); else tr.removeAttribute('aria-current');
+    }
+  }
+
   paint();
   return {
+    isSample: () => sample,
+    status: () => status,
+    mark: rid => { current = rid; markCurrent(); },
+    /* 처음 정렬(전투력 내림차순)의 첫 줄 */
+    firstInput: () => {
+      const top = rows().out.filter(r => r.entry && r.cp != null).sort((a, b) => b.cp - a.cp)[0];
+      return top ? JSON.parse(JSON.stringify(top.input)) : null;
+    },
+    /* 목록으로 돌아가 고른 줄에 포커스를 둔다 (한 단 배치의 '목록으로' 단추) */
+    focusCurrent: () => {
+      const tr = root.querySelector('.cp-rosterRow.is-picked');
+      const box = root.querySelector('.cp-roster');
+      box.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      const scroll = box.querySelector('.cp-scroll');
+      if (tr) { scroll.scrollTop = tr.offsetTop - scroll.clientHeight / 2; tr.querySelector('.rowbtn')?.focus({ preventScroll: true }); }
+    },
 
     account: () => (data ? data.account : null),
-    /* Refresh stale */
+    /* 불러온 계정에서 이 니케의 계산기 입력. 없으면 null */
     inputFor: nikke => {
       const e = data && nikke && data.nikkes.find(x => x.name_code === nikke.name_code);
       return e ? toInput(e, nikke, data.research, ctx.bondMax) : null;

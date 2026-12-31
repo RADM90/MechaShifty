@@ -3,6 +3,8 @@
    계정 생성 시각과 타워별 클리어 층(`progress_*_tower`)은 기업 타워 카드(renderTower)가 쓴다. */
 
 import { ITEM, itemIcon } from './items.js';
+import { keepFocus, loadError } from './ui.js';
+import { readText, writeText } from './store.js';
 
 const STORE = 'outpost.input';
 
@@ -172,12 +174,12 @@ function defaults() {
 
 function load() {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORE));
+    const saved = JSON.parse(readText(STORE));
     if (saved && saved.normal) return normalize(saved);
   } catch { /* 저장값이 깨졌으면 기본값으로 */ }
   return defaults();
 }
-const save = () => localStorage.setItem(STORE, JSON.stringify(input));
+const save = () => writeText(STORE, JSON.stringify(input));
 
 /* ── 불러온 계정에서 진행도 가져오기 ──────────────────────────
    계산기 탭이 수집한 계정 자료(localStorage 'cp.roster')에 캠페인 진행도가 함께 들어 있다. */
@@ -185,7 +187,7 @@ const ROSTER_STORE = 'cp.roster';
 
 function accountData() {
   try {
-    const raw = JSON.parse(localStorage.getItem(ROSTER_STORE));
+    const raw = JSON.parse(readText(ROSTER_STORE));
     return (raw && raw.account) ? { ...raw.account, _stamp: String(raw.generated_at || '') } : null;
   } catch { return null; }
 }
@@ -276,7 +278,7 @@ function modeRow(mode, root) {
 
   const row = el('div', 'op-row');
   const regions = [{ value: '', label: t('op.notCleared') },
-    ...D.order.map(r => ({ value: r, label: r }))];
+    ...D.order.map(r => ({ value: r, label: r.replace('지역', t('op.region') + (ctx.lang === 'en' ? ' ' : '')) }))];
   row.appendChild(field(t('op.region'), select(regions, sel.region || '', v => set(() => {
     input[mode] = v ? { region: v, seq: stagesOf(v).at(-1).seq } : { region: null, seq: null };
   }))));
@@ -291,9 +293,7 @@ function modeRow(mode, root) {
 }
 
 function renderForm(root) {
-  const form = el('div', 'op-form');
-
-  const g = el('div', 'op-group');
+  const g = el('div', 'op-group op-prog');
   g.appendChild(el('h3', null, t('op.progress')));
   g.appendChild(el('p', 'op-note', t('op.progressHint')));
   // 값이 어디서 왔는지 보이게 - 손으로 고른 것과 계정에서 온 것을 구분한다
@@ -308,17 +308,19 @@ function renderForm(root) {
   reset.type = 'button';
   reset.onclick = () => { input = defaults(); save(); paint(root); };
   g.appendChild(reset);
-  form.appendChild(g);
+  return g;
+}
 
+/* 참고 자료 - 계산 기준과 기업 타워. 넓으면 진행도 아래, 좁으면 결과 뒤 */
+function renderRef() {
+  const box = el('div', 'op-ref');
   const info = el('div', 'op-group');
   info.appendChild(el('h3', null, t('op.rules')));
   info.appendChild(el('p', 'op-note', t('op.formula', D.skip, LEVEL_STEP)));
   info.appendChild(el('p', 'op-note', t('op.academyNote', D.boost.lesson)));
   info.appendChild(el('p', 'op-note', t('op.shifty')));
-  form.appendChild(info);
-
-  form.appendChild(renderTower());
-  return form;
+  box.append(info, renderTower());
+  return box;
 }
 
 /* ── 기업 타워 ────────────────────────────────────────────────
@@ -518,9 +520,8 @@ function renderHero(d) {
   head.appendChild(el('div', 'op-heroNum', int(d.level)));
 
   const bar = el('div', 'op-bar');
-  const fill = el('div', 'op-barFill');
-  fill.style.width = (d.into / LEVEL_STEP * 100) + '%';
-  bar.appendChild(fill);
+  bar.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < LEVEL_STEP; i++) bar.appendChild(el('i', d.capped || i < d.into ? 'on' : null));
   head.appendChild(bar);
   head.appendChild(el('div', 'op-barLbl',
     d.capped ? t('op.atCap', D.maxLevel)
@@ -556,24 +557,21 @@ function applied(row, key) {
   return { hr: row[key].hr * b, min: row[key].min * b };
 }
 
+/* 재화 아이콘과 이름. 이름이 글자로 보이므로 그림의 대체 글은 비운다 */
+function named(item, label, cls) {
+  const box = el('span', cls), ic = itemIcon(item, '');
+  ic.removeAttribute('title');
+  box.append(ic, document.createTextNode(label));
+  return box;
+}
+
 function renderIncome(d) {
   const card = el('div', 'card');
   card.appendChild(el('h3', null, t('op.income')));
 
-  const cards = el('div', 'op-stats');
-  for (const [key, lab, dg, item] of RES) {
-    const a = applied(d.row, key);
-    const c = el('div', 'op-stat');
-    c.appendChild(el('span', 'op-statLbl')).appendChild(itemIcon(item, t(lab), 'ic-lg'));
-    c.appendChild(el('span', 'op-statNum', num(a?.hr, dg.hr)));
-    c.appendChild(el('span', 'op-statSub', t('op.perHr')));
-    cards.appendChild(c);
-  }
-  card.appendChild(cards);
-
   const tbl = el('table', 'grid');
   const thead = el('thead'), hr = el('tr');
-  for (const k of ['op.res', 'op.boost', 'op.baseHr', 'op.appliedHr', 'op.perMinCol', 'op.perDay']) {
+  for (const k of ['op.res', 'op.appliedHr', 'op.perDay', 'op.perMinCol', 'op.baseHr', 'op.boost']) {
     hr.appendChild(el('th', k === 'op.res' ? null : 'num', t(k)));
   }
   thead.appendChild(hr); tbl.appendChild(thead);
@@ -583,12 +581,12 @@ function renderIncome(d) {
     const a = applied(d.row, key);
     const raw = d.row ? d.row[key] : null;
     const tr = el('tr');
-    tr.appendChild(el('td')).appendChild(itemIcon(item, t(lab)));
-    tr.appendChild(el('td', 'num', D.boost[key] ? '+' + Math.round(D.boost[key] * 100) + '%' : '-'));
-    tr.appendChild(el('td', 'num', num(raw?.hr, dg.hr)));
+    tr.appendChild(el('td')).appendChild(named(item, t(lab), 'op-resName'));
     tr.appendChild(el('td', 'num op-em', num(a?.hr, dg.hr)));
-    tr.appendChild(el('td', 'num', num(a?.min, dg.min)));
     tr.appendChild(el('td', 'num', num(a?.hr == null ? null : a.hr * 24, dg.day)));
+    tr.appendChild(el('td', 'num', num(a?.min, dg.min)));
+    tr.appendChild(el('td', 'num', num(raw?.hr, dg.hr)));
+    tr.appendChild(el('td', 'num', D.boost[key] ? '+' + Math.round(D.boost[key] * 100) + '%' : '-'));
     body.appendChild(tr);
   }
   tbl.appendChild(body);
@@ -720,10 +718,12 @@ function renderResult(root) {
 }
 
 function paint(root) {
+  keepFocus(root, () => draw(root));
+}
+function draw(root) {
   root.textContent = '';
-  const wrap = el('div', 'op-wrap');
-  wrap.appendChild(renderForm(root));
-  wrap.appendChild(renderResult(root));
+  const wrap = el('div', 'op-wrap op-main');
+  wrap.append(renderForm(root), renderResult(root), renderRef());
   root.appendChild(wrap);
 }
 
@@ -738,7 +738,7 @@ export async function renderOutpost(root, context) {
       await loadAll();
     } catch (err) {
       root.textContent = '';
-      root.appendChild(el('p', 'notice notice-error', String(err.message || err)));
+      root.appendChild(loadError(t, err, () => renderOutpost(root, ctx)));
       return;
     }
     input = load();

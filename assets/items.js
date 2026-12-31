@@ -14,6 +14,7 @@ export function itemIcon(id, label, cls) {
   const img = document.createElement('img');
   img.className = 'ic ic-item' + (cls ? ' ' + cls : '');
   img.src = `assets/icons/item/${id}.webp`;
+  img.width = img.height = 48;
   img.alt = label;
   img.title = label;
   img.decoding = 'async';

@@ -1,12 +1,14 @@
-/* 아레나 탭 (Draft) - 내 니케 스펙으로 덱을 짜고 버스트 타이밍을 프레임·초 단위로 비교한다. 계산은 arena-sim.js 가 하고, 이 파일은 편성 상태와 화면만 맡는다.
+/* 아레나 탭 (Beta) - 내 니케 스펙으로 덱을 짜고 버스트 타이밍을 프레임·초 단위로 비교한다. 계산은 arena-sim.js 가 하고, 이 파일은 편성 상태와 화면만 맡는다.
    내 스펙은 계산기 탭이 불러 둔 계정 자료를 읽고, 상대 스펙은 난이도 프리셋(arena-spec.js)으로 가정하며 칸마다 덮어쓸 수 있다. */
 
 import { currentRoster, toInput } from './roster.js';
+import { fold, keepFocus, showToast, loadError } from './ui.js';
+import { readText, writeText } from './store.js';
 import { buildTables, compute, adjustedLevel, arenaPenalty } from './cp.js';
 import { simulateBattle, COVER_BASE, COVER_DEF } from './arena-battle.js';
 import {
   FPS, RL_FRAMES, HORIZON, chargeCutMs, chargeTicks, framesToMs, sumChargeSpeed, simulateTeam, soloGainAt,
-  configFromRoster, blankConfig, hasTreasureRule, FULL_BURST_DELAY,
+  configFromRoster, blankConfig, hasTreasureRule, FIRST_BURST_DELAY, NEXT_BURST_DELAY, FULL_BURST_DELAY,
 } from './arena-sim.js';
 import { startAttack } from './arena-func.js';
 import { PRESETS, presetEntry, applyOverrides, migrateOverride } from './arena-spec.js';
@@ -64,7 +66,7 @@ function defaults() {
 function restore() {
   const base = defaults();
   try {
-    const s = JSON.parse(localStorage.getItem(STORE) || 'null');
+    const s = JSON.parse(readText(STORE) || 'null');
     if (!s) return base;
     const out = { ...base, ...s, decks: base.decks };
     for (const [mode, n] of Object.entries(MODES)) {
@@ -89,7 +91,7 @@ function restore() {
     return out;
   } catch { return base; }
 }
-const save = () => { try { localStorage.setItem(STORE, JSON.stringify(st)); } catch { /* 무시 */ } };
+const save = () => writeText(STORE, JSON.stringify(st));
 
 /* ── 내 스펙 ──────────────────────────────────────────────── */
 let rosterMap = null;
@@ -312,12 +314,14 @@ const cutText = (values, base) => {
   return c ? `−${c}f` : '0f';
 };
 
+/* 버스트 시점 계산의 오차를 감안해 순서를 가르지 않는 차이 (프레임) */
+const NEAR = 15;
 function verdict(me, foe) {
   const a = me.fullBurst, b = foe.fullBurst;
   if (a == null && b == null) return { key: 'ar.vNone', diff: null };
   if (a == null) return { key: 'ar.vFoe', diff: null };
   if (b == null) return { key: 'ar.vMe', diff: null };
-  if (a === b) return { key: 'ar.vTie', diff: 0 };
+  if (Math.abs(a - b) <= NEAR) return { key: 'ar.vNear', diff: a - b };
   return { key: a < b ? 'ar.vMe' : 'ar.vFoe', diff: a - b };
 }
 
@@ -373,9 +377,14 @@ function autoCompose() {
 }
 
 function copyToFoe() {
-  const d = st.decks[st.mode];
-  d.foe = d.me.map(deck => deck.slice());
+  const mode = st.mode, was = st.decks[mode].foe, cfg = st.foeCfg;
+  st.decks[mode].foe = st.decks[mode].me.map(deck => deck.slice());
+  /* 칸마다 바꾼 값은 앞 니케 것이라 지운다 */
+  const slots = new Set(was.flatMap((deck, m) => deck.map((_, p) => foeKey(mode, m, p))));
+  st.foeCfg = Object.fromEntries(Object.entries(cfg).filter(([k]) => !slots.has(k)));
   commit();
+  showToast(t('ar.copyDone', t('ar.preset.' + st.preset)), { key: 'arena', action: t('np.undoDo'), close: t('ui.close'),
+    onAction: () => { st.decks[mode].foe = was; st.foeCfg = cfg; commit(); } });
 }
 
 function commit() { save(); paint(); }
@@ -418,21 +427,28 @@ function controls() {
   auto.disabled = !hasRoster();
   auto.title = t('ar.autoHint');
   row.appendChild(auto);
-  row.appendChild(btn(t('ar.copyFoe'), copyToFoe));
+  const copy = btn(t('ar.copyFoe'), copyToFoe);
+  copy.title = t('ar.copyFoeHint');
+  row.appendChild(copy);
   row.appendChild(btn(t('ar.resetDecks'), () => {
-    st.decks[st.mode] = defaults().decks[st.mode];
+    const mode = st.mode, was = st.decks[mode];
+    st.decks[mode] = defaults().decks[mode];
     commit();
+    showToast(t('ar.resetDone'), { key: 'arena', action: t('np.undoDo'), close: t('ui.close'),
+      onAction: () => { st.decks[mode] = was; commit(); } });
   }));
   wrap.appendChild(row);
 
   /* 상대 난이도 - 상대 스펙은 알 수 없어 고른 프리셋으로 가정한다 (arena-spec.js). */
-  const presetRow = el('div', 'ar-ctlrow');
-  presetRow.appendChild(segmented(PRESETS.map(p => [p, t('ar.preset.' + p)]), st.preset, p => {
+  const presetRow = el('div', 'ar-ctlrow ar-presetRow');
+  const levels = segmented(PRESETS.map(p => [p, t('ar.preset.' + p)]), st.preset, p => {
     st.preset = p; commit();
-  }, t('ar.presetLabel')));
+  }, t('ar.presetLabel'));
+  [...levels.children].forEach((b, i) => b.appendChild(el('small', null, t('ar.presetSub.' + PRESETS[i]))));
+  presetRow.append(el('span', 'ar-rowLbl', t('ar.presetLabel')), levels);
   wrap.appendChild(presetRow);
   wrap.appendChild(el('p', 'op-note ar-presetNote', t('ar.presetNote.' + st.preset)));
-  if (st.preset !== 'basic' && st.preset !== 'mirror') wrap.appendChild(el('p', 'op-note ar-presetNote', t('ar.presetOptions')));
+  if (st.preset !== 'basic' && st.preset !== 'mirror') wrap.appendChild(fold('ar:opts', t('ar.presetMore'), false, [el('p', 'op-note', t('ar.presetOptions'))]));
 
   /* 전체 대미지 보정 - 대미지 모델이 실제와 어긋날 때 직접 맞춰 볼 수 있게 한다. */
   const tuneRow = el('div', 'ar-ctlrow ar-tuneRow');
@@ -468,6 +484,12 @@ function deckLabel(mode, who, match) {
 function summary() {
   const wrap = el('section', 'op-group');
   wrap.appendChild(el('h3', null, t('ar.summary')));
+  const note = el('p', 'op-note', t('ar.nearNote', NEAR, NEAR / FPS));
+  /* 덱이 하나면 표 대신 수치 카드 한 줄로 적는다 */
+  if (MODES[st.mode] === 1) {
+    wrap.append(headline(simulateMatch(st.mode, 0, 'hold'), filled('me', 0) && filled('foe', 0)), note);
+    return wrap;
+  }
   const scroll = el('div', 'op-scroll');
   const table = el('table', 'grid ar-table');
   const thead = el('thead');
@@ -480,21 +502,26 @@ function summary() {
   const tb = el('tbody');
   for (let i = 0; i < MODES[st.mode]; i++) {
     const sim = simulateMatch(st.mode, i, 'hold');
-    const v = verdict(sim.me, sim.foe);
+    const v = filled('me', i) && filled('foe', i) ? verdict(sim.me, sim.foe) : { key: null, diff: null };
     const tr = el('tr', 'is-click' + (i === st.match ? ' is-on' : ''));
+    if (i === st.match) tr.setAttribute('aria-current', 'true');
     tr.onclick = () => { st.match = i; commit(); };
-    tr.appendChild(el('td', 'num', String(i + 1)));
+    const no = el('button', 'rowbtn', String(i + 1));
+    no.type = 'button';
+    no.setAttribute('aria-label', t('ar.matchTitle', i + 1));
+    tr.appendChild(el('td')).appendChild(no);
     tr.appendChild(el('td', 'ar-names', deckLabel(st.mode, 'me', i)));
     tr.appendChild(el('td', 'num', burstCell(sim.me)));
     tr.appendChild(el('td', 'ar-names', deckLabel(st.mode, 'foe', i)));
     tr.appendChild(el('td', 'num', burstCell(sim.foe)));
     tr.appendChild(el('td', 'num', v.diff == null ? '-' : diffText(v.diff)));
-    tr.appendChild(el('td', null, t(v.key)));
+    tr.appendChild(el('td', null, v.key ? t(v.key) : '-'));
     tb.appendChild(tr);
   }
   table.appendChild(tb);
   scroll.appendChild(table);
   wrap.appendChild(scroll);
+  wrap.appendChild(note);
   return wrap;
 }
 
@@ -701,8 +728,9 @@ function deckTable(who, match, sim) {
   refs.hp[who] = [];
   st.decks[st.mode][who][match].forEach((rid, pos) => {
     const tr = el('tr');
-    tr.appendChild(el('td', 'num', `P${pos + 1}`));
-    const name = el('td', 'ar-nameCell');
+    tr.appendChild(el('td', null, `P${pos + 1}`));
+    const nameTd = el('td'), name = el('div', 'ar-nameCell');
+    nameTd.appendChild(name);
     if (rid) name.appendChild(iconsFor(rid));
     name.appendChild(nikkeSelect(who, match, pos));
     const toggle = rid && linkToggle(who, match, pos);
@@ -713,7 +741,7 @@ function deckTable(who, match, sim) {
       reset.title = t('ar.ovResetHint');
       name.appendChild(reset);
     }
-    tr.appendChild(name);
+    tr.appendChild(nameTd);
     specCells(who, match, pos, rid, tr);
     const gain = el('td', 'num');
     refs.gain[who][pos] = gain;
@@ -728,6 +756,55 @@ function deckTable(who, match, sim) {
   scroll.appendChild(table);
   box.appendChild(scroll);
   return box;
+}
+
+/* ── 차트 공통 ────────────────────────────────────────────
+   상자보다 넓은 두 차트는 같이 스크롤되고, 축과 이름(.ar-pin)은 왼쪽에 남는다. */
+let view = { key: '', x: 0 };       // 스크롤 위치. 같은 결과를 다시 그릴 때 이어 쓴다
+
+/* 왼쪽에 고정하는 묶음 - 스크롤되면 축 뒤의 그림을 바탕색으로 가린다 */
+function pinGroup(height) {
+  const g = svg('g', { class: 'ar-pin' });
+  g.appendChild(svg('rect', { x: 0, y: 0, width: C.l, height, class: 'ar-pinBg' }));
+  return g;
+}
+
+function movePin(box) {
+  box.classList.toggle('is-scrolled', box.scrollLeft > 0);
+  box.querySelector('.ar-pin').setAttribute('transform', `translate(${box.scrollLeft} 0)`);
+}
+
+/* 처음 위치는 첫 버스트 바로 앞이다 */
+function linkCharts() {
+  if (!refs?.sim) return;
+  const { sim, charts, cursors, maxF } = refs;
+  const first = Math.min(...['me', 'foe'].map(who => sim[who].bursts[0]?.f ?? sim[who].full ?? Infinity));
+  const key = [st.mode, st.match, first, maxF].join('|');
+  if (view.key !== key) view = { key, x: first <= maxF ? Math.max(0, cursors[0].xOf(first) - C.l - 24) : 0 };
+  for (const box of charts) {
+    box.scrollLeft = view.x;
+    movePin(box);
+    box.addEventListener('scroll', () => {
+      movePin(box);
+      if (Math.abs(box.scrollLeft - view.x) < 1) return;
+      view.x = box.scrollLeft;
+      for (const other of charts) if (other !== box) other.scrollLeft = view.x;
+    });
+  }
+}
+
+/* 고른 시점이 가려져 있으면 보이는 자리로 스크롤한다 */
+function showCursor() {
+  const [box] = refs.charts, x = refs.cursors[0].xOf(Math.min(st.frame, refs.maxF));
+  if (box.scrollWidth <= box.clientWidth || (x >= box.scrollLeft + C.l && x <= box.scrollLeft + box.clientWidth - 8)) return;
+  box.scrollLeft = x - (C.l + box.clientWidth) / 2;
+}
+
+function placeTip(box, tip, e, dy) {
+  const rect = box.getBoundingClientRect();
+  const x = Math.max(0, Math.min(e.clientX - rect.left + 14, box.clientWidth - tip.offsetWidth - 4));
+  tip.style.left = `${box.scrollLeft + x}px`;
+  tip.style.top = `${Math.max(4, e.clientY - rect.top + dy)}px`;
 }
 
 /* ── 게이지 차트 ──────────────────────────────────────────── */
@@ -758,10 +835,11 @@ function gaugeChart(sim) {
   const yOf = v => C.t + (1 - v / 100) * plotH;
   const box = el('div', 'ar-chart');
   const s = svg('svg', { viewBox: `0 0 ${C.w} ${C.h}`, role: 'img', 'aria-label': t('ar.chartLabel') });
+  const pin = pinGroup(C.h);
 
   for (const v of [0, 25, 50, 75, 100]) {
     s.appendChild(svg('line', { x1: C.l, x2: C.w - C.r, y1: yOf(v), y2: yOf(v), class: 'ar-grid' }));
-    s.appendChild(svg('text', { x: C.l - 8, y: yOf(v) + 5, class: 'ar-axis', 'text-anchor': 'end' }, String(v)));
+    pin.appendChild(svg('text', { x: C.l - 8, y: yOf(v) + 5, class: 'ar-axis', 'text-anchor': 'end' }, String(v)));
   }
   const step = maxF > RL_FRAMES * 9 ? 2 : 1;
   for (let k = 0; k * RL_FRAMES <= maxF; k += step) {
@@ -777,7 +855,7 @@ function gaugeChart(sim) {
 
   /* 버스트 표시는 곡선과 겹치지 않게 위쪽에 팀별 한 줄씩 둔다. */
   [['me', 26], ['foe', 62]].forEach(([who, y]) => {
-    s.appendChild(svg('text', { x: C.l - 8, y: y + 5, class: 'ar-axis', 'text-anchor': 'end' },
+    pin.appendChild(svg('text', { x: C.l - 8, y: y + 5, class: 'ar-axis', 'text-anchor': 'end' },
       who === 'me' ? t('ar.meShort') : t('ar.foeShort')));
     const r = sim[who];
     if (r.full != null && r.full <= maxF) {
@@ -808,7 +886,7 @@ function gaugeChart(sim) {
   const cursor = svg('line', { x1: xOf(st.frame), x2: xOf(st.frame), y1: C.t, y2: C.t + plotH, class: 'ar-cursor' });
   s.appendChild(cursor);
   const hit = svg('rect', { x: C.l, y: C.t, width: plotW, height: plotH, fill: 'transparent' });
-  s.appendChild(hit);
+  s.append(hit, pin);
   box.appendChild(s);
 
   const tip = el('div', 'ar-tip');
@@ -832,10 +910,7 @@ function gaugeChart(sim) {
     };
     tip.append(row('is-me', t('ar.me'), a), row('is-foe', t('ar.foe'), b));
     tip.hidden = false;
-    const rect = box.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    tip.style.left = `${Math.min(px + 14, rect.width - 190)}px`;
-    tip.style.top = `${Math.max(8, e.clientY - rect.top - 30)}px`;
+    placeTip(box, tip, e, -30);
     cursor.setAttribute('x1', xOf(f)); cursor.setAttribute('x2', xOf(f));
   });
   hit.addEventListener('pointerleave', () => {
@@ -844,6 +919,7 @@ function gaugeChart(sim) {
   });
   hit.addEventListener('click', e => setFrame(frameAt(e)));
   refs.cursors.push({ el: cursor, xOf });
+  refs.charts.push(box);
   refs.maxF = maxF;
   return box;
 }
@@ -852,7 +928,9 @@ function gaugeChart(sim) {
    게이지 차트와 같은 가로 치수(C)라 시간축이 위아래로 맞는다. 니케마다 한 줄:
    스킬 1 원, 스킬 2 네모, 버스트 마름모, 지속 효과는 아래 옅은 막대, 짧은 간격으로 반복되면 선으로 잇는다. */
 /* 이름은 자기 선 바로 위에 붙이고 다음 줄과는 넉넉히 띄운다 - 선이 어느 니케 것인지 헷갈리지 않게. */
-const TL = { row: 34, name: 10, line: 20, gap: 16, top: 6, bottom: 4, runGap: 24 };
+const TL_WIDE = { row: 34, name: 10, line: 20, gap: 16, top: 6, bottom: 4, runGap: 24 };
+/* 이름이 고정되는 폭에서는 버스트 글자가 이름 밑을 지나가므로 줄을 더 띄운다 */
+const TL_PIN = { ...TL_WIDE, row: 41, line: 27 };
 
 function skillShape(skill, x, y, who, big = false) {
   const cls = `ar-tlMark is-${who} is-${skill}`;
@@ -887,6 +965,7 @@ const skillLabel = e => t('ar.skill.' + (['s1', 's2', 'burst'].includes(e.skill)
 const fxLabel = e => e.fx.map(k => t('ar.fx.' + k)).join(', ');
 
 function skillTimeline(sim, maxF) {
+  const TL = innerWidth < 1080 ? TL_PIN : TL_WIDE;
   const plotW = C.w - C.l - C.r;
   const xOf = f => C.l + (Math.min(f, maxF) / maxF) * plotW;
   const groups = ['me', 'foe'].map(who => ({
@@ -897,6 +976,7 @@ function skillTimeline(sim, maxF) {
   const H = TL.top + rowsTotal * TL.row + TL.gap + TL.bottom;
   const box = el('div', 'ar-chart ar-timeline');
   const s = svg('svg', { viewBox: `0 0 ${C.w} ${H}`, role: 'img', 'aria-label': t('ar.timelineLabel') });
+  const pin = pinGroup(H);
   const tip = el('div', 'ar-tip');
   tip.hidden = true;
 
@@ -912,7 +992,7 @@ function skillTimeline(sim, maxF) {
     if (gi) y += TL.gap;
     const r = sim[g.who];
     if (g.rows.length) {
-      s.appendChild(svg('text', { x: C.l - 8, y: y + TL.line + 4, class: 'ar-axis', 'text-anchor': 'end' },
+      pin.appendChild(svg('text', { x: C.l - 8, y: y + TL.line + 4, class: 'ar-axis', 'text-anchor': 'end' },
         g.who === 'me' ? t('ar.meShort') : t('ar.foeShort')));
     }
     for (const { rid, pos } of g.rows) {
@@ -921,7 +1001,6 @@ function skillTimeline(sim, maxF) {
       const events = r.events.filter(e => e.pos === pos && e.f <= maxF);
       const death = r.deaths.find(d => d.pos === pos);
       s.appendChild(svg('line', { x1: C.l, x2: C.w - C.r, y1: lineY, y2: lineY, class: 'ar-grid' }));
-      s.appendChild(svg('text', { x: C.l + 2, y: y0 + TL.name, class: 'ar-tlName' }, nikkeName(rid)));
 
       for (const e of events) {
         if (e.until == null || e.until <= e.f) continue;
@@ -929,7 +1008,7 @@ function skillTimeline(sim, maxF) {
           class: `ar-tlDur is-${g.who}${e.fx.includes('mode') ? ' is-mode' : ''}` }));
       }
       /* 같은 발동(src)이 짧은 간격으로 이어지면 한 덩어리 - 선으로 잇고 첫 발동만 모양을 찍는다. */
-      const bySrc = new Map();
+      const bySrc = new Map(), labels = [];
       for (const e of events) {
         if (!bySrc.has(e.src)) bySrc.set(e.src, []);
         bySrc.get(e.src).push(e);
@@ -946,7 +1025,7 @@ function skillTimeline(sim, maxF) {
           const mark = skillShape(a.skill, xOf(a.f), lineY, g.who, last);
           s.appendChild(mark);
           if (stage) {
-            s.appendChild(svg('text', { x: xOf(a.f) + 9, y: lineY - 5, class: 'ar-mlabel' },
+            labels.push(svg('text', { x: xOf(a.f) + 9, y: lineY - 5, class: 'ar-mlabel' },
               last ? `B${stage.stage} · ${t('ar.fullBurst')}` : `B${stage.stage}`));
           }
         };
@@ -960,6 +1039,9 @@ function skillTimeline(sim, maxF) {
         s.appendChild(svg('rect', { x: xOf(death.f), y: lineY - 8, width: Math.max(0, C.w - C.r - xOf(death.f)), height: 16, class: 'ar-tlDead' }));
         s.appendChild(svg('path', { d: `M${xOf(death.f) - 4} ${lineY - 4}l8 8m0 -8l-8 8`, class: 'ar-death is-' + g.who }));
       }
+      /* 이름과 버스트 글자는 흐림 위에 그린다 */
+      s.append(...labels);
+      pin.appendChild(svg('text', { x: C.l + 2, y: y0 + TL.name, class: 'ar-tlName' }, nikkeName(rid)));
 
       const hit = svg('rect', { x: C.l, y: y0, width: plotW, height: TL.row, fill: 'transparent' });
       hit.addEventListener('pointermove', ev => {
@@ -987,9 +1069,7 @@ function skillTimeline(sim, maxF) {
         group(t('ar.tlNear'), fired, false);
         group(t('ar.tlActive'), active, true);
         tip.hidden = false;
-        const rect = box.getBoundingClientRect();
-        tip.style.left = `${Math.min(ev.clientX - rect.left + 14, rect.width - 240)}px`;
-        tip.style.top = `${Math.max(4, ev.clientY - rect.top + 14)}px`;
+        placeTip(box, tip, ev, 14);
         cursor.setAttribute('x1', xOf(f)); cursor.setAttribute('x2', xOf(f));
       });
       hit.addEventListener('pointerleave', () => {
@@ -1005,9 +1085,10 @@ function skillTimeline(sim, maxF) {
   const cursor = svg('line', { x1: xOf(st.frame), x2: xOf(st.frame), y1: TL.top, y2: H - TL.bottom, class: 'ar-cursor' });
   /* 커서는 맨 위가 아니라 표시 바로 위에 두되, 마우스는 아래 투명 칸이 받도록 pointer-events 를 끈다. */
   cursor.style.pointerEvents = 'none';
-  s.appendChild(cursor);
+  s.append(cursor, pin);
   box.append(s, tip);
   refs.cursors.push({ el: cursor, xOf });
+  refs.charts.push(box);
   return box;
 }
 
@@ -1027,6 +1108,7 @@ function setFrame(f) {
   st.frame = f;
   save();
   paintFrame();
+  showCursor();
 }
 
 function paintFrame() {
@@ -1057,28 +1139,27 @@ function paintFrame() {
   }
 }
 
-function headline(sim) {
-  const row = el('div', 'ar-tiles');
-  const v = verdict(sim.me, sim.foe);
-  const tile = (label, value, sub) => {
-    const b = el('div', 'ar-tile');
-    b.append(el('span', 'ar-tileLbl', label), el('b', 'ar-tileVal', value));
-    if (sub) b.appendChild(el('span', 'ar-tileSub', sub));
-    return b;
-  };
+function headline(sim, paired) {
+  const v = paired ? verdict(sim.me, sim.foe) : { key: null, diff: null };
   const both = r => {
     if (r.fullBurst != null) return [secText(r.fullBurst), frameText(r.fullBurst)];
     return [burstCell(r), r.full != null ? `${t('ar.gaugeFull')} ${frameText(r.full)}` : ''];
   };
-  const [ma, mb] = both(sim.me), [fa, fb] = both(sim.foe);
-  row.append(
-    tile(t('ar.tileMe'), ma, mb),
-    tile(t('ar.tileFoe'), fa, fb),
-    tile(t('ar.tileDiff'), v.diff == null ? '-' : `${Math.abs(v.diff)}f`,
-      v.diff == null ? '' : secText(Math.abs(v.diff))),
-    tile(t('ar.tileVerdict'), t(v.key), ''),
-  );
-  return row;
+  const table = el('table', 'grid ar-sum'), thead = el('thead'), hr = el('tr'), tb = el('tbody'), tr = el('tr');
+  for (const [label, value, sub] of [
+    [t('ar.tileVerdict'), v.key ? t(v.key) : '-', ''],
+    [t('ar.tileMe'), ...both(sim.me)],
+    [t('ar.tileFoe'), ...both(sim.foe)],
+    [t('ar.tileDiff'), v.diff == null ? '-' : `${Math.abs(v.diff)}f`, v.diff == null ? '' : secText(Math.abs(v.diff))],
+  ]) {
+    hr.appendChild(el('th', null, label));
+    const td = el('td');
+    td.appendChild(el('span', 'ar-sumVal', value));
+    if (sub) td.appendChild(el('small', null, sub));
+    tr.appendChild(td);
+  }
+  thead.appendChild(hr); tb.appendChild(tr); table.append(thead, tb);
+  return table;
 }
 
 function burstTable(sim) {
@@ -1169,21 +1250,31 @@ function deathTable(sim) {
   return wrap;
 }
 
+/* 폰에서는 보조 자료를 접어 둔 채로 시작한다 */
+const wide = () => innerWidth > 750;
+
 function matchSection() {
   const m = Math.min(st.match, MODES[st.mode] - 1);
   st.match = m;
   /* 버스트·게이지는 hold 로, 사망 기록은 all 로 구한다 (hold 의 사망 시점은 풀 버스트까지 미룬 값이라 쓰러진 시점이 아니다) */
   const hold = simulateMatch(st.mode, m, 'hold'), all = simulateMatch(st.mode, m, 'all');
   const sim = { me: { ...hold.me, deaths: all.me.deaths }, foe: { ...hold.foe, deaths: all.foe.deaths } };
-  refs = { sim, gain: {}, hp: {}, cursors: [] };
+  refs = { sim, gain: {}, hp: {}, cursors: [], charts: [] };
   const wrap = el('section', 'op-group ar-match');
   wrap.appendChild(el('h3', null, t('ar.matchTitle', m + 1)));
 
   const decks = el('div', 'ar-decks');
   decks.append(deckTable('me', m, sim), deckTable('foe', m, sim));
   wrap.appendChild(decks);
+  if (!filled('me', m) && !filled('foe', m)) {
+    refs = null;
+    const box = el('div', 'ar-start');
+    box.appendChild(el('p', null, t('ar.start')));
+    if (hasRoster()) box.appendChild(btn(t('ar.auto'), autoCompose));
+    wrap.appendChild(box);
+    return wrap;
+  }
 
-  wrap.appendChild(headline(sim));
   wrap.appendChild(legend());
   wrap.appendChild(gaugeChart(sim));
   const tl = el('div', 'ar-tlBox');
@@ -1213,30 +1304,41 @@ function matchSection() {
   const left = el('div');
   left.append(el('h4', 'ar-sub', t('ar.burstOrder')), burstTable(sim));
   const right = el('div');
-  right.append(el('h4', 'ar-sub', t('ar.checkpoints')), checkpointTable(sim));
+  right.append(fold('ar:points', el('h4', 'ar-sub', t('ar.checkpoints')), wide(), [checkpointTable(sim)]));
   tables.append(left, right);
   wrap.appendChild(tables);
   const deaths = el('div', 'ar-deathBox');
-  deaths.append(el('h4', 'ar-sub', t('ar.deaths')), deathTable(sim));
+  deaths.append(fold('ar:deaths', el('h4', 'ar-sub', t('ar.deaths')), wide(), [deathTable(sim)]));
   wrap.appendChild(deaths);
   return wrap;
 }
 
 function notes() {
   const wrap = el('section', 'op-group');
-  wrap.appendChild(el('h3', null, t('ar.notes')));
   const ul = el('ul', 'ar-notes');
-  for (const k of ['ar.note1', 'ar.note2', 'ar.note3', 'ar.note4', 'ar.note7', 'ar.note6', 'ar.note5']) ul.appendChild(el('li', null, t(k)));
-  wrap.appendChild(ul);
+  for (const k of ['ar.note1', 'ar.note2', 'ar.note3', 'ar.note4', 'ar.note7', 'ar.note6', 'ar.note5']) ul.appendChild(el('li', null, t(k, FPS, RL_FRAMES, FIRST_BURST_DELAY, NEXT_BURST_DELAY)));
+  wrap.appendChild(fold('ar:notes', el('h3', null, t('ar.notes')), wide(), [ul]));
   return wrap;
 }
 
+/* 숫자 열은 머리글도 값과 같이 오른쪽에 맞춘다 */
+function alignHead(table) {
+  const cells = table.tBodies[0]?.rows[0]?.cells || [];
+  [...table.tHead.rows[0].cells].forEach((th, i) => th.classList.toggle('num', !!cells[i]?.classList.contains('num')));
+}
+/* 아무 덱도 짜지 않았으면 판정과 그래프는 뜻이 없다 - 편성 칸과 안내만 둔다 */
+const filled = (who, match) => st.decks[st.mode][who][match].some(Boolean);
+const anyDeck = () => ['me', 'foe'].some(who => st.decks[st.mode][who].some(d => d.some(Boolean)));
 function paint() {
   statCache.clear();
   entryCache.clear();
   loadRoster();
-  root.replaceChildren(controls(), summary(), matchSection(), notes());
-  paintFrame();
+  keepFocus(root, () => {
+    root.replaceChildren(...(anyDeck() ? [controls(), summary(), matchSection(), notes()] : [controls(), matchSection()]));
+    paintFrame();
+    linkCharts();
+    root.querySelectorAll('.ar-table').forEach(alignHead);
+  });
 }
 
 async function load() {
@@ -1267,7 +1369,7 @@ export async function renderArena(el_, context) {
     root.replaceChildren(el('p', 'notice', t('ar.loading')));
     try { data = await load(); }
     catch (e) {
-      root.replaceChildren(el('p', 'notice notice-error', String(e.message || e)));
+      root.replaceChildren(loadError(t, e, () => renderArena(root, ctx)));
       return;
     }
     st = restore();

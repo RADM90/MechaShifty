@@ -12,11 +12,14 @@
 <script>
   /* 모듈 스크립트는 defer 라 늦게 뜬다.
      첫 페인트 전에 테마를 정해 라이트→다크 깜빡임을 막는다. */
-  document.documentElement.dataset.theme =
-    localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';
+  var theme = null;
+  try { theme = localStorage.getItem('theme'); } catch (e) { /* 저장소를 막아 둔 브라우저 */ }
+  document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : 'light';
 </script>
 </head>
 <body>
+
+<button type="button" id="skip" class="skip" data-i18n="ui.skip">본문으로 건너뛰기</button>
 
 <header class="topbar">
   <div class="topbar-in">
@@ -36,22 +39,25 @@
       </button>
     </div>
   </div>
-  <nav class="tabs" role="tablist">
-    <button type="button" role="tab" data-tab="calc" aria-selected="true" data-i18n="tab.calc">전투력 계산기</button>
-    <button type="button" role="tab" data-tab="nipago" aria-selected="false" data-i18n="tab.nipago">오버로드 옵션작</button>
-    <button type="button" role="tab" data-tab="olcombo" aria-selected="false" data-i18n="tab.olcombo">장탄·차속 조합</button>
-    <button type="button" role="tab" data-tab="arena" aria-selected="false" data-i18n="tab.arena">아레나</button>
-    <button type="button" role="tab" data-tab="outpost" aria-selected="false" data-i18n="tab.outpost">전초기지</button>
-    <button type="button" role="tab" data-tab="nikkes" aria-selected="false" data-i18n="tab.nikkes">니케 리스트</button>
-    <button type="button" role="tab" data-tab="pickups" aria-selected="false" data-i18n="tab.pickups">픽업일정</button>
-    <button type="button" role="tab" data-tab="stats" aria-selected="false" data-i18n="tab.stats">통계</button>
-    <button type="button" role="tab" data-tab="intercept" aria-selected="false" data-i18n="tab.intercept">특특요 확률</button>
+  <nav class="tabs" data-i18n-aria="ui.tabs" aria-label="도구">
+    <button type="button" data-tab="calc" aria-current="page" data-i18n="tab.calc">전투력 계산기</button>
+    <button type="button" data-tab="nipago" data-i18n="tab.nipago">오버로드 옵션작</button>
+    <button type="button" data-tab="olcombo" data-i18n="tab.olcombo">장탄·차속 조합</button>
+    <button type="button" data-tab="arena" data-i18n="tab.arena">아레나</button>
+    <button type="button" data-tab="outpost" data-i18n="tab.outpost">전초기지</button>
+    <button type="button" data-tab="nikkes" data-i18n="tab.nikkes">니케 리스트</button>
+    <button type="button" data-tab="pickups" data-i18n="tab.pickups">픽업일정</button>
+    <button type="button" data-tab="stats" data-i18n="tab.stats">통계</button>
+    <button type="button" data-tab="intercept" data-i18n="tab.intercept">특특요 확률</button>
   </nav>
 </header>
 
+<!-- 저장하지 못한 내용이 있는 동안 보인다 -->
+<div id="unsaved" class="unsaved" role="status"></div>
+
 <main id="main">
 
-  <div id="loading" class="notice" data-i18n="ui.loading">데이터를 불러오는 중…</div>
+  <div id="loading" class="notice" role="status" data-i18n="ui.loading">데이터를 불러오는 중…</div>
   <div id="error" class="notice notice-error" hidden></div>
 
   <div id="app" hidden>
@@ -61,8 +67,8 @@
      <div class="filters-main">
       <div class="filter-head">
         <input type="search" id="q" autocomplete="off" spellcheck="false"
-               data-i18n-placeholder="ui.search">
-        <span id="count" class="count"></span>
+               data-i18n-placeholder="ui.search" data-i18n-aria="ui.search">
+        <span id="count" class="count" role="status"></span>
         <!-- 타임라인은 필터가 아니라 보기 방식이라 접히는 칸 밖에 둔다 -->
         <label class="check" id="tlwrap" hidden>
           <input type="checkbox" id="tlview"> <span data-i18n="f.timeline">타임라인 보기</span>
@@ -92,20 +98,7 @@
             <input type="date" id="relTo" data-i18n-aria="f.releaseTo">
           </span>
         </label>
-      </div>
-
-      <!-- 스킬 효과·키워드 - 니케 리스트 탭에서만. 효과 줄은 data/effects.json 으로 채우고, 키워드는 글자 검색만 -->
-      <div class="filter-row kwfilters" id="kwfilters" hidden>
-        <div id="efgroups"></div>
-        <label class="kwline">
-          <span class="kwlbl" data-i18n="f.keyword">키워드</span>
-          <input type="search" id="kwq" autocomplete="off" spellcheck="false"
-                 data-i18n-placeholder="f.keywordSearch">
-        </label>
-      </div>
-
-      <div class="filter-row" id="pickupfilters" hidden>
-        <label class="field">
+        <label class="field" id="pickupfilters" hidden>
           <span data-i18n="f.rerun">복각</span>
           <select id="rerun">
             <option value="all" data-i18n="f.all">전체</option>
@@ -113,27 +106,45 @@
             <option value="rerun" data-i18n="f.rerunOnly">복각만</option>
           </select>
         </label>
+        <button type="button" id="effectToggle" class="btn-reset" aria-expanded="false" aria-controls="effectBody" hidden>스킬 효과 필터</button>
+        <small class="field-note" id="relNote" role="status"></small>
       </div>
+
+      <!-- 스킬 효과·키워드 - 니케 리스트 탭에서만. 효과 줄은 data/effects.json 으로 채우고, 키워드는 글자 검색만 -->
+      <div class="filter-row" id="kwfilters" hidden>
+        <div id="effectBody" class="kwbody">
+        <div id="efgroups"></div>
+        <label class="kwline">
+          <span class="kwlbl" data-i18n="f.keyword">키워드</span>
+          <input type="search" id="kwq" autocomplete="off" spellcheck="false"
+                 data-i18n-placeholder="f.keywordSearch">
+        </label>
+        </div>
+      </div>
+      <!-- 폰에서 필터가 화면보다 길 때 아래에 붙어 따라온다 -->
+      <button type="button" id="toResults" class="to-results"></button>
       </div>
      </div>
 
-     <!-- 니케 리스트 탭에서만 보이는 오른쪽 칸 -->
+     <!-- 니케 리스트 탭에서만 보이는 싱크로 상한 줄 -->
      <div class="filters-side" id="synccap" hidden></div>
     </section>
 
     <!-- ── 탭 1: 니케 리스트 ───────────────────────────────── -->
-    <section id="panel-nikkes" class="panel" hidden>
+    <section id="panel-nikkes" class="panel" aria-labelledby="h-nikkes" hidden>
+      <h2 class="vh" id="h-nikkes" data-i18n="tab.nikkes">니케 리스트</h2>
       <div class="tablewrap">
         <table class="grid" id="nikkeTable">
           <thead><tr id="nikkeHead"></tr></thead>
           <tbody id="nikkeBody"></tbody>
         </table>
       </div>
-      <p class="empty" id="nikkeEmpty" hidden data-i18n="msg.emptyNikke">조건에 맞는 니케가 없습니다.</p>
+      <div class="empty" id="nikkeEmpty" hidden></div>
     </section>
 
     <!-- ── 탭 2: 픽업일정 ─────────────────────────────────── -->
-    <section id="panel-pickups" class="panel" hidden>
+    <section id="panel-pickups" class="panel" aria-labelledby="h-pickups" hidden>
+      <h2 class="vh" id="h-pickups" data-i18n="tab.pickups">픽업일정</h2>
       <div class="tablewrap" id="pickupTableWrap">
         <table class="grid" id="pickupTable">
           <thead><tr id="pickupHead"></tr></thead>
@@ -141,41 +152,48 @@
         </table>
       </div>
       <div id="timeline" class="timeline" hidden></div>
-      <p class="empty" id="pickupEmpty" hidden data-i18n="msg.emptyPickup">조건에 맞는 픽업이 없습니다.</p>
+      <div class="empty" id="pickupEmpty" hidden></div>
     </section>
 
     <!-- ── 탭 3: 통계 ─────────────────────────────────────── -->
-    <section id="panel-stats" class="panel" hidden>
+    <section id="panel-stats" class="panel" aria-labelledby="h-stats" hidden>
+      <h2 class="vh" id="h-stats" data-i18n="tab.stats">통계</h2>
       <div id="stats"></div>
     </section>
 
     <!-- ── 탭 4: 전투력 계산기 ────────────────────────────── -->
-    <section id="panel-calc" class="panel">
+    <section id="panel-calc" class="panel" aria-labelledby="h-calc">
+      <h2 class="vh" id="h-calc" data-i18n="tab.calc">전투력 계산기</h2>
       <div id="calc"></div>
     </section>
 
-    <!-- ── 아레나 (Draft) ─────────────────────────────────── -->
-    <section id="panel-arena" class="panel" hidden>
+    <!-- ── 아레나 (Beta) ──────────────────────────────────── -->
+    <section id="panel-arena" class="panel" aria-labelledby="h-arena" hidden>
+      <h2 class="vh" id="h-arena" data-i18n="tab.arena">아레나</h2>
       <div id="arena" class="ar-wrap"></div>
     </section>
 
     <!-- ── 탭 5: 전초기지 ─────────────────────────────────── -->
-    <section id="panel-outpost" class="panel" hidden>
+    <section id="panel-outpost" class="panel" aria-labelledby="h-outpost" hidden>
+      <h2 class="vh" id="h-outpost" data-i18n="tab.outpost">전초기지</h2>
       <div id="outpost"></div>
     </section>
 
     <!-- ── 탭 6: 오버로드 옵션작 (니파고) ─────────────────── -->
-    <section id="panel-nipago" class="panel" hidden>
+    <section id="panel-nipago" class="panel" aria-labelledby="h-nipago" hidden>
+      <h2 class="vh" id="h-nipago" data-i18n="tab.nipago">오버로드 옵션작</h2>
       <div id="nipago" class="npwrap"></div>
     </section>
 
     <!-- ── 장탄·차속 조합 ──────────────────────────────────── -->
-    <section id="panel-olcombo" class="panel" hidden>
+    <section id="panel-olcombo" class="panel" aria-labelledby="h-olcombo" hidden>
+      <h2 class="vh" id="h-olcombo" data-i18n="tab.olcombo">장탄·차속 조합</h2>
       <div id="olcombo"></div>
     </section>
 
     <!-- ── 탭 7: 특특요 확률분포 ──────────────────────────── -->
-    <section id="panel-intercept" class="panel" hidden>
+    <section id="panel-intercept" class="panel" aria-labelledby="h-intercept" hidden>
+      <h2 class="vh" id="h-intercept" data-i18n="tab.intercept">특특요 확률</h2>
       <div id="intercept"></div>
     </section>
 
@@ -185,7 +203,7 @@
 <!-- 니케 상세 -->
 <div id="sheet" class="sheet" hidden>
   <div class="sheet-back" data-close></div>
-  <aside class="sheet-body" role="dialog" aria-modal="true">
+  <aside class="sheet-body" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" tabindex="-1">
     <button type="button" class="sheet-x" data-close data-i18n-aria="ui.close" aria-label="닫기">×</button>
     <div id="sheetContent"></div>
   </aside>

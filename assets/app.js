@@ -1,4 +1,6 @@
 import { renderStats } from './charts.js';
+import { trapTab, closeTip, showToast, hideToast, loadError, rove, rowKeys } from './ui.js';
+import { readText, writeText, onUnsaved, onExternal } from './store.js';
 
 /* ── 데이터 위치 ────────────────────────────────────────────────
    기본은 MechaShifty 레포의 data/ 를 raw 로 읽는다(CORS 허용, 5분 캐시). */
@@ -48,16 +50,46 @@ const STR = {
   'cp.grade': ['돌파 / 코강', 'Break / Core', '凸・コア強化'],
   'cp.bond': ['호감도', 'Bond', '好感度'],
   'cp.cube': ['큐브', 'Cube', 'キューブ'],
-  'cp.cubeSwap': ['큐브 변경', 'Change cube', 'キューブ変更'],
-  'cp.cubeEquipped': ['장착', 'Equipped', '装備中'],
-  'cp.cubeNote': [
-    '인게임 큐브 세팅(전투/아레나)에 하나라도 장착되어 있어야 표기됩니다.',
-    'Only cubes equipped on at least one Nikke in your in-game cube setup (Battle/Arena) are listed.',
-    'ゲーム内のキューブ設定（バトル/アリーナ）で1体以上に装備しているキューブのみ表示されます。',
+  /* 값 바꿔 보기 (trial.js) */
+  'cp.try': ['값 바꿔 보기', 'Try changes', '値を変えて試す'],
+  'cp.trialIdle': ['값을 바꾸면 전투력 차이가 여기에 표시됩니다. 계정 자료는 바뀌지 않습니다.', 'Change a value to see the CP difference here. Your account data stays as it is.', '値を変えると戦闘力の差がここに表示されます。アカウントデータは変わりません。'],
+  'cp.trialOn': [n => `바꿔 본 값 ${n}개:`, n => `Changed values (${n}):`, n => `変更した値 ${n}個:`],
+  'cp.trialReset': ['실제 값으로', 'Back to actual', '実際の値に戻す'],
+  'cp.trialReal': [v => `실제 ${v}`, v => `Actual ${v}`, v => `実際 ${v}`],
+  'cp.trialLost': [(x, n) => `${x}에서 바꿔 본 값 ${n}개를 실제 값으로 되돌렸습니다.`, (x, n) => `Set ${n} changed value(s) on ${x} back to actual.`, (x, n) => `${x}で変更した値${n}個を実際の値に戻しました。`],
+  'cp.trialChanged': ['바꾼 값 있음', 'changed', '変更あり'],
+  'cp.marginTrial': ['바꿔 본 값을 기준으로 계산했습니다.', 'Calculated from the changed values.', '変更した値を基準に計算しています。'],
+  'cp.olSimReal': ['바꿔 본 값이 아니라 실제 장비를 보냅니다.', 'This sends your actual gear, not the changed values.', '変更した値ではなく、実際の装備を送ります。'],
+  'cp.kind': ['종류', 'type', '種類'],
+  'cp.cubeOwned': ['장착 중인 큐브', 'Equipped cubes', '装備中のキューブ'],
+  'cp.cubeOther': ['그 외 큐브', 'Other cubes', 'その他のキューブ'],
+  'cp.skill1': ['스킬1', 'Skill 1', 'スキル1'],
+  'cp.skill2': ['스킬2', 'Skill 2', 'スキル2'],
+  'cp.skillB': ['버스트', 'Burst', 'バースト'],
+  'cp.enhance': ['강화', 'Enhance', '強化'],
+  'cp.toOl': ['오버로드 전환', 'Overload it', 'オーバーロード化'],
+  'cp.stepUp': ['올리기', 'up', '上げる'],
+  'cp.stepDown': ['내리기', 'down', '下げる'],
+  'cp.tryGrowth': ['성장', 'Growth', '育成'],
+  'cp.tryRef': ['오버로드 옵션', 'Overload options', 'オーバーロードOP'],
+  'cp.tryCount': [n => `바꾼 값 ${n}개`, n => `${n} changed`, n => `変更 ${n}個`],
+  'cp.trySkills': ['스킬', 'Skills', 'スキル'],
+  'cp.tryGear': ['장비', 'Gear', '装備'],
+  'cp.tryConsole': ['콘솔', 'Console', 'コンソール'],
+  'cp.chipsS': [x => `스킬칩 ${x}`, x => `Skill chips ${x}`, x => `スキルチップ ${x}`],
+  'cp.chipsB': [x => `버스트칩 ${x}`, x => `Burst chips ${x}`, x => `バーストチップ ${x}`],
+  'cp.chipsSum': [x => `스킬1과 스킬2 합계: ${x}`, x => `Skill 1 and 2 total: ${x}`, x => `スキル1と2の合計: ${x}`],
+  'cp.chipsFail': ['스킬칩 자료를 불러오지 못해 소모량을 표시하지 못했습니다. 새로고침하면 다시 불러옵니다.', 'Chip costs could not be loaded. Reload the page to try again.', 'チップの資料を読み込めず、消費量を表示できません。再読み込みするともう一度取得します。'],
+  'cp.tryNote': [
+    lv => `항목 옆의 증감은 그 항목만 바꿨을 때의 Lv.${lv} 전투력입니다. 항목끼리 영향을 주므로 더해도 위의 합계와 다를 수 있습니다. 소모량은 스킬칩만 표시합니다.`,
+    lv => `The change next to each item is the Lv.${lv} CP when only that item changes. Items affect each other, so they may not add up to the total above. Only skill chip costs are shown.`,
+    lv => `項目ごとの増減は、その項目だけを変えたときのLv.${lv}戦闘力です。項目同士が影響するため、足しても上の合計と一致しないことがあります。消費量はチップのみ表示します。`,
   ],
-  'cp.cubeNoAccount': ['계정 데이터를 불러오면 가진 큐브가 여기에 나옵니다.', 'Import your account data to list your cubes here.', 'アカウントデータを読み込むと、所持キューブがここに表示されます。'],
-  'cp.cubeNoneOwned': ['장착된 큐브가 없습니다.', 'No equipped cubes found.', '装備中のキューブがありません。'],
-  // 큐브 종류는 전투력에 안 들어가지만(레벨만 쓴다) 상태 줄에 이름을 내려면 필요하다
+  'cp.tryShared': [
+    '콘솔과 큐브 레벨을 실제로 올리면 다른 니케에도 적용됩니다. 여기서는 이 니케의 변화만 계산하며, 돌파 단계에 따른 호감도 상한은 확인하지 않습니다.',
+    'Raising console or cube levels in the game also affects other Nikkes. Only this Nikke is calculated here, and the bond cap for each limit break is not checked.',
+    'コンソールとキューブのレベルをゲーム内で上げると、他のニケにも反映されます。ここではこのニケの変化だけを計算し、凸段階ごとの好感度上限は確認しません。',
+  ],
   'cp.collection': ['소장품', 'Collection', 'コレクション'],
   'cp.favorite': ['애장품', 'Favorite item', '宝もの'],
   /* 돌파·코강·장비 등급은 데이터 키가 한국어라('3돌'·'오버로드') 그대로 쓰면 EN/JA 화면에 한국어가 남는다. */
@@ -103,6 +135,7 @@ const STR = {
     'クリックで計算式と HP・攻撃力・防御力を表示',
   ],
   'cp.close': ['닫기', 'Close', '閉じる'],
+  'cp.toList': ['목록으로', 'Back to list', '一覧へ'],
   'cp.olTotal': ['오버로드 옵션 종합', 'Overload options - total', 'オーバーロードOP 合計'],
   'cp.olBySlot': ['장비별 오버로드 옵션', 'Overload options by slot', '装備別オーバーロードOP'],
   'cp.olExact': [
@@ -118,19 +151,14 @@ const STR = {
     'オーバーロード装備がありません。',
   ],
   // 오버로드 옵션을 니파고(옵션작) 탭으로 넘겨 이어서 굴려 보는 버튼
-  'cp.olSim': ['옵션 시뮬레이션', 'Option simulation', '厳選シミュレーション'],
-  'cp.olSimHint': [
-    '이 니케의 오버로드 장비를 옵션작 탭으로 가져갈지 고릅니다.',
-    'Choose whether to take this Nikke’s overload gear over to the rolls tab.',
-    'このニケのオーバーロード装備を厳選タブに引き継ぐか選びます。',
-  ],
+  'cp.olSim': ['옵션작으로 보내기', 'Send to overload rolls', '厳選タブに送る'],
   'cp.olSimAsk': [
-    n => `해당 니케의 장비로 진행할까요? 오버로드 ${n}부위를 옵션작 탭으로 넘기고, 그 탭의 장비 입력을 바꿉니다. 영구 잠금은 그쪽에서 확인합니다.`,
-    n => `Continue with this Nikke’s gear? Its ${n} overload piece(s) replace the gear in the rolls tab. You confirm the locks there.`,
-    n => `このニケの装備で進めますか？オーバーロード${n}部位を厳選タブに引き継ぎ、そちらの装備入力を置き換えます。ロックはそちらで確認します。`,
+    n => `오버로드 ${n}부위를 옵션작 탭에 이 니케의 장비로 넣습니다. 그 탭에 저장된 이 니케의 목표와 기록은 그대로 둡니다. 영구 잠금은 계정 자료에 없으므로 옵션작 탭에서 직접 표시하세요.`,
+    n => `Puts ${n} overload piece(s) into the rolls tab as this Nikke’s gear. Targets and log already saved there stay. Account data has no lock info, so mark perma-locks there yourself.`,
+    n => `オーバーロード${n}部位を、このニケの装備として厳選タブに入れます。保存済みの目標と記録はそのままです。ロック情報はアカウントデータに含まれないため、厳選タブで指定してください。`,
   ],
-  'cp.yes': ['예', 'Yes', 'はい'],
-  'cp.no': ['아니오', 'No', 'いいえ'],
+  'cp.olSimGo': ['장비 보내기', 'Send gear', '装備を送る'],
+  'cp.cancel': ['취소', 'Cancel', 'キャンセル'],
   'cp.margin': ['1단계당 전투력 증가', 'CP gain per step', '1段階あたりの戦闘力増加'],
   'cp.marginHint': [
     '돌파·코어강화는 다음 단계, 콘솔은 1레벨, 오버로드 옵션은 1단계 올렸을 때 늘어나는 전투력입니다.',
@@ -141,17 +169,8 @@ const STR = {
   'cp.marginWhat': ['항목', 'Item', '項目'],
   'cp.marginBreak': ['돌파 +1', 'Limit break +1', '凸 +1'],
   'cp.marginCore': ['코어강화 +1', 'Core enhance +1', 'コア強化 +1'],
-  // 마지막 단계(3돌 · 7코강)에서는 더 올릴 수 없으니 빈칸이 아니라 0 이다
-  'cp.marginMaxed': [
-    '이미 마지막 단계라 더 올릴 수 없습니다.',
-    'Already at the last step - nothing more to raise.',
-    'すでに最終段階のため、これ以上は上げられません。',
-  ],
-  'cp.marginLocked': [
-    '코어강화는 최대 돌파부터 열립니다.',
-    'Core enhance opens once limit break is maxed.',
-    'コア強化は最大凸から解放されます。',
-  ],
+  // 마지막 단계(3돌 · 7코강)라 더 올릴 수 없는 칸
+  'cp.marginMax': ['최대', 'Max', '最大'],
   // 돌파 한계는 등급이 가른다 - SR 은 2돌까지, R 은 돌파가 없고, 코강은 SSR 전용
   'cp.marginNoBreak': [
     'R 등급 니케는 돌파가 없습니다.',
@@ -185,6 +204,7 @@ const STR = {
   ],
   /* 화살표는 문장을 펼쳐 놓을 때만 붙는다 (roster.js) - 접힌 '?' 의 툴팁에는 걸리적거린다 */
   'im.guide': ['수집 스크립트 설치 방법', 'How to install the collector', '収集スクリプトの導入手順'],
+  'im.guideShort': ['설치 안내', 'Install guide', '導入手順'],
   'im.file': ['JSON 열기', 'Open JSON', 'JSONを開く'],
   'im.paste': ['붙여넣기', 'Paste', '貼り付け'],
   'im.pasteHint': ['복사한 JSON 을 붙여 넣으세요', 'Paste the copied JSON here', 'コピーしたJSONを貼り付け'],
@@ -202,11 +222,25 @@ const STR = {
     (n, from) => `Imported ${n} Nikkes from ${from}.`,
     (n, from) => `${from}からニケ${n}体を読み込みました。`,
   ],
-  'im.bad': [
-    '읽을 수 없는 자료입니다. 수집 스크립트가 만든 JSON 이 맞는지 확인해 주세요.',
-    'Could not read that. Make sure it is the JSON produced by the collector.',
-    '読み込めませんでした。収集スクリプトが作成したJSONか確認してください。',
-  ],
+  'im.bad_json': ['JSON 형식이 아니어서 읽지 못했습니다. 앞뒤가 잘리지 않았는지 확인하고 전체를 다시 붙여 넣으세요.', 'This is not valid JSON. Check that nothing was cut off at either end and paste the whole text again.', 'JSON形式ではないため読み込めませんでした。前後が切れていないか確認し、全体を貼り直してください。'],
+  'im.bad_schema': ['수집 스크립트가 만든 계정 자료가 아닙니다. 다른 파일이거나 이전 버전의 자료입니다. 스크립트를 업데이트한 뒤 다시 수집하세요.', 'This is not a roster from the collector. It is another file or an older format. Update the script and collect again.', '収集スクリプトが作成した資料ではありません。別のファイルか古い形式です。スクリプトを更新して収集し直してください。'],
+  'im.bad_empty': ['자료에 니케가 한 명도 없습니다. Blablalink 에 로그인한 상태에서 다시 수집하세요.', 'The file contains no Nikkes. Sign in to Blablalink and collect again.', '資料にニケが含まれていません。Blablalinkにログインした状態で収集し直してください。'],
+  'im.bad_size': ['자료의 니케 수가 허용 범위(600명)를 넘었습니다. 수집 스크립트가 만든 파일이 맞는지 확인하세요.', 'The file lists more than 600 Nikkes. Check that it came from the collector.', '資料のニケ数が上限(600体)を超えています。収集スクリプトのファイルか確認してください。'],
+  'im.bad_big': ['5MB 가 넘는 자료는 읽지 않습니다. 수집 스크립트가 만든 파일이 맞는지 확인하세요.', 'Files over 5 MB are not read. Check that it came from the collector.', '5MBを超える資料は読み込みません。収集スクリプトのファイルか確認してください。'],
+  'im.bad_read': ['파일을 읽지 못했습니다. 파일을 다시 선택하거나 내용을 붙여 넣으세요.', 'The file could not be read. Choose it again or paste its contents.', 'ファイルを読み込めませんでした。選び直すか、内容を貼り付けてください。'],
+  'im.skipped': [n => `형식이 맞지 않는 니케 ${n}명은 제외했습니다.`, n => `Skipped ${n} Nikke(s) with invalid data.`, n => `形式が正しくないニケ${n}体は除外しました。`],
+  'im.replaced': [(a, b) => `계정 자료를 바꿨습니다. 이전 자료 수집 ${a}, 새 자료 수집 ${b}.`, (a, b) => `Replaced your roster. Previous: collected ${a}. New: collected ${b}.`, (a, b) => `アカウント資料を置き換えました。以前の資料の収集 ${a}、新しい資料の収集 ${b}。`],
+  'im.replacedOld': [(a, b) => `이전보다 오래된 계정 자료로 바꿨습니다. 이전 자료 수집 ${a}, 불러온 자료 수집 ${b}.`, (a, b) => `The imported roster is older than the one it replaced. Previous: collected ${a}. Imported: collected ${b}.`, (a, b) => `以前より古いアカウント資料に置き換えました。以前の資料の収集 ${a}、読み込んだ資料の収集 ${b}。`],
+  'im.synced': ['다른 브라우저 탭에서 바꾼 계정 자료를 불러왔습니다.', 'Loaded the roster changed in another browser tab.', '別のブラウザタブで変更されたアカウント資料を読み込みました。'],
+  'im.syncedGone': ['다른 브라우저 탭에서 계정 자료를 지웠습니다.', 'The roster was deleted in another browser tab.', '別のブラウザタブでアカウント資料が消去されました。'],
+  'im.cleared': ['계정 자료, 콘솔 레벨, 계산기 입력을 지웠습니다. 옵션작 탭에 저장된 장비와 기록은 남아 있으며, 그 탭의 [기록 지우기]로 지울 수 있습니다.', 'Deleted the roster, console levels and calculator input. Gear and logs saved in the rolls tab remain - use [Clear records] there to delete them.', 'アカウント資料、コンソールレベル、計算機の入力を消しました。厳選タブの装備と記録は残っています。同タブの[記録を消す]で消せます。'],
+  'im.stepsTitle': ['내 계정으로 시작하기', 'Start with your account', '自分のアカウントで始める'],
+  'im.step1': ['브라우저에 수집 스크립트를 설치합니다. 처음 한 번만 하면 됩니다.', 'Install the collector script in your browser. You only do this once.', 'ブラウザに収集スクリプトを導入します。最初の1回だけです。'],
+  'im.step2': ['Blablalink 에 로그인하고 스크립트를 실행합니다.', 'Sign in to Blablalink and run the script.', 'Blablalinkにログインしてスクリプトを実行します。'],
+  'im.step3': ['수집이 끝나면 이 계산기로 보내거나, 받은 JSON 을 위의 [JSON 열기] 또는 [붙여넣기]로 넣습니다.', 'When it finishes, send the result to this calculator, or load the JSON with [Open JSON] or [Paste] above.', '収集が終わったらこの計算機に送るか、受け取ったJSONを上の[JSONを開く]または[貼り付け]で読み込みます。'],
+  'im.sample': ['예시 계정으로 보기', 'Try a sample account', 'サンプルで見る'],
+  'im.sampleOn': ['예시 계정입니다. 실제 계정 값이 아니며 저장하지 않습니다.', 'Sample account. These are not real account values and are not saved.', 'サンプルです。実際のアカウントの値ではなく、保存もしません。'],
+  'im.sampleOff': ['예시 닫기', 'Close sample', 'サンプルを閉じる'],
   'im.local': [
     '불러온 자료는 이 브라우저에만 저장됩니다. 서버로 보내지 않습니다.',
     'Imported data is stored in this browser only - nothing is sent to a server.',
@@ -229,9 +263,22 @@ const STR = {
     (n, owned, all) => `${n} shown · ${owned} owned of ${all}`,
     (n, owned, all) => `${n}体表示・所持 ${owned} / 全 ${all}`,
   ],
-  'im.pick': ['클릭하면 이 니케를 계산기에 넣습니다', 'Click to load this Nikke into the form', 'クリックで計算機に読み込みます'],
+  'im.chips': [n => `필터${n ? ` (${n})` : ''}`, n => `Filters${n ? ` (${n})` : ''}`, n => `絞り込み${n ? ` (${n})` : ''}`],
+  'im.noMatchReset': ['검색과 필터 지우기', 'Clear search and filters', '検索と絞り込みを消す'],
+  'im.active': [s => `적용한 조건: ${s}`, s => `Active: ${s}`, s => `適用中の条件: ${s}`],
   'im.noMatch': ['조건에 맞는 니케가 없습니다.', 'No Nikke matches.', '条件に合うニケがありません。'],
   'im.colNikke': ['이름', 'Name', '名前'],
+  'im.colHelp': ['열 설명', 'About the columns', '列の説明'],
+  'im.colStep': ['최대 상승', 'Best step', '最大上昇'],
+  'im.colStepNote': [
+    lv => `돌파, 코어강화, 오버로드 옵션을 한 단계 올렸을 때 Lv.${lv} 전투력이 가장 많이 오르는 항목과 상승량입니다. 여러 니케에 함께 적용되는 콘솔은 뺐습니다.`,
+    lv => `The one step - limit break, core enhance or an overload option - that adds the most CP at Lv.${lv}, and how much. Console levels are left out because they apply to many Nikkes.`,
+    lv => `凸・コア強化・オーバーロードOPを1段階上げたとき、Lv.${lv}の戦闘力が最も上がる項目と上昇量です。複数のニケに効くコンソールは除いています。`,
+  ],
+  'im.next_brk': ['돌파', 'Break', '凸'],
+  'im.next_core': ['코강', 'Core', 'コア'],
+  'im.next_elem': ['우코', 'Elem.', '有利'],
+  'im.next_other': ['옵션', 'Option', 'OP'],
   'im.colLevel': ['레벨', 'Level', 'レベル'],
   'im.colGrade': ['돌파', 'Break', '凸'],
   // 코강은 3돌 다음 단계라 돌파와 한 줄로 이어 센다
@@ -287,7 +334,9 @@ const STR = {
     'Picks by burst speed only, ignoring damage and survival. Invested Nikkes come first.',
     'バースト速度だけで選びます。火力と耐久は見ず、育成済みのニケを優先します。',
   ],
-  'ar.copyFoe': ['내 덱을 상대로 복사', 'Copy my decks to opponent', '自分の編成を相手へコピー'],
+  'ar.copyFoe': ['내 편성을 상대로 복사', 'Copy my lineup to opponent', '自分の編成を相手へコピー'],
+  'ar.copyFoeHint': ['니케 편성만 복사합니다. 상대 스펙은 상대 난이도를 따릅니다.', 'Copies the lineup only. Opponent specs still follow the opponent level.', '編成だけをコピーします。相手のスペックは相手の強さに従います。'],
+  'ar.copyDone': [p => `상대 편성을 내 편성으로 바꿨습니다. 스펙은 상대 난이도 '${p}' 기준입니다.`, p => `Opponent lineup replaced with yours. Specs follow the opponent level "${p}".`, p => `相手の編成を自分の編成に置き換えました。スペックは相手の強さ「${p}」に従います。`],
   'ar.tuneDamage': ['전체 대미지 보정', 'Damage scale', '全体ダメージ補正'],
   'ar.presetLabel': ['상대 난이도', 'Opponent level', '相手の強さ'],
   'ar.preset.basic': ['기본', 'Basic', '基本'],
@@ -295,6 +344,11 @@ const STR = {
   'ar.preset.pressure': ['실압근', 'Seasoned', '実戦級'],
   'ar.preset.heavy': ['헤비급', 'Heavyweight', 'ヘビー級'],
   'ar.preset.gorilla': ['메카고릴라', 'Mecha Gorilla', 'メカゴリラ'],
+  'ar.presetSub.basic': ['스펙 없음', 'No specs', 'スペックなし'],
+  'ar.presetSub.mirror': ['내 스펙과 같음', 'Same as mine', '自分と同じ'],
+  'ar.presetSub.pressure': ['1군 4코강', 'Top tier core +4', '主力コア4'],
+  'ar.presetSub.heavy': ['1군 7코강', 'Top tier core +7', '主力コア7'],
+  'ar.presetSub.gorilla': ['전원 7코강', 'Everyone core +7', '全員コア7'],
   'ar.presetNote.basic': [
     '스펙 없이 덱 구성만으로 계산합니다 (돌파·장비·옵션·큐브·소장품 없음, 스킬 10레벨).',
     'Uses the lineup only, with no specs (no limit break, gear, options, cube or collection; skills at level 10).',
@@ -320,6 +374,7 @@ const STR = {
     'Everyone: core +7, skills 10/10/10, Overload gear 5/5/5/5, options at level 15, bond 30 (Pilgrim 40), SR collection 15 (Favorite Item phase 2 where usual). Cube: Charge Speed level 15 for RL and SR, Reload level 15 for the rest.',
     '全員: コア強化7、スキル10/10/10、オーバーロード5/5/5/5、オプションLv.15、好感度30 (ピルグリム40)、コレクションSR 15 (宝ものが基本のニケは宝もの2段階)。キューブはRL・SRがチャージ速度Lv.15、その他はリロードLv.15。',
   ],
+  'ar.presetMore': ['오버로드 옵션 배치 보기', 'Show the overload option layout', 'オーバーロードOPの配分を見る'],
   'ar.presetOptions': [
     '옵션 12줄: 기본 우코 4 · 공증 4 · 장탄 4, 차지 속도가 핵심인 니케는 우코 4 · 차속 4 · 공증 2 · 장탄 2, 크리티컬이 핵심인 니케는 우코 4 · 공증 4 · 크댐 4 (또는 크댐 3에 장탄 1이나 크확 1). 칸마다 차지 속도, 스킬, 큐브, 소장품을 바꿀 수 있습니다.',
     '12 option lines: by default Elem.DMG 4 · ATK 4 · Ammo 4; Nikkes built around charge speed get Elem.DMG 4 · Chg.Speed 4 · ATK 2 · Ammo 2; Nikkes built around crits get Elem.DMG 4 · ATK 4 · Crit.DMG 4 (or Crit.DMG 3 + one Ammo or Crit.Rate). Each slot lets you change charge speed, skills, cube and collection.',
@@ -374,6 +429,12 @@ const STR = {
     "Team CP is below 84.6% of the other team's, so HP, ATK and DEF are reduced.",
     'チーム戦闘力が相手の84.6%を下回るため、HP・攻撃力・防御力が減少します。',
   ],
+  'ar.resetDone': ['덱을 비웠습니다.', 'Decks cleared.', '編成をクリアしました。'],
+  'ar.start': [
+    '위 편성 칸에 니케를 넣으면 버스트 시점과 스킬 발동 시점을 비교합니다.',
+    'Add Nikkes to the decks above to compare burst timing and skill timing.',
+    '上の編成にニケを入れると、バーストとスキル発動のタイミングを比較します。',
+  ],
   'ar.resetDecks': ['덱 비우기', 'Clear decks', '編成をクリア'],
   'ar.noRoster': [
     '불러온 계정 자료가 없어 모든 니케를 기본 스펙으로 표시합니다.',
@@ -391,7 +452,12 @@ const STR = {
   'ar.colVerdict': ['판정', 'Result', '判定'],
   'ar.vMe': ['내가 먼저', 'I burst first', '自分が先'],
   'ar.vFoe': ['상대가 먼저', 'Opponent first', '相手が先'],
-  'ar.vTie': ['동시', 'Same frame', '同時'],
+  'ar.vNear': ['비슷함', 'Too close to call', 'ほぼ同時'],
+  'ar.nearNote': [
+    (f, s) => `계산에 오차가 있어 차이가 ${f}프레임(${s}초) 이하이면 '비슷함'으로 표시합니다. 풀 버스트 시점만 비교한 값이며 승패 예측이 아닙니다.`,
+    (f, s) => `The calculation has some error, so gaps of ${f} frames (${s}s) or less show as "Too close to call". This compares Full Burst timing only and does not predict who wins.`,
+    (f, s) => `計算には誤差があるため、差が${f}フレーム（${s}秒）以下なら「ほぼ同時」と表示します。フルバーストの時点だけを比べた値で、勝敗の予測ではありません。`,
+  ],
   'ar.vNone': ['둘 다 불가', 'Neither bursts', '両方不可'],
   'ar.emptyDeck': ['편성 없음', 'Empty', '未編成'],
   'ar.emptySlot': ['비어 있음', 'Empty', '空き'],
@@ -434,9 +500,9 @@ const STR = {
   'ar.colGap': ['차이', 'Gap', '差'],
   'ar.notes': ['계산 기준과 한계', 'Assumptions and limits', '計算の前提と限界'],
   'ar.note1': [
-    '60프레임 기준이고 1RL은 76프레임입니다. 게이지가 100이 되면 25프레임 뒤 1번째 버스트, 이후 32프레임마다 다음 버스트로 계산합니다. 컷신을 끈 챔피언 아레나 영상에서 잰 값입니다.',
-    'Runs at 60 frames per second, with 1RL at 76 frames. The first burst comes 25 frames after gauge 100, then one every 32 frames. These were measured from Champion Arena videos with cutscenes turned off.',
-    '60フレーム基準で1RLは76フレームです。ゲージ100の25フレーム後に1回目のバースト、以降32フレームごとに次のバーストとして計算します。カットシーンをオフにしたチャンピオンアリーナの動画から測った値です。',
+    (fps, rl, first, next) => `초당 ${fps}프레임 기준이고 1RL은 ${rl}프레임입니다. 게이지가 100이 되면 ${first}프레임 뒤 1번째 버스트, 이후 ${next}프레임마다 다음 버스트로 계산합니다. 컷신을 끈 챔피언 아레나 영상에서 잰 값입니다.`,
+    (fps, rl, first, next) => `Runs at ${fps} frames per second, with 1RL at ${rl} frames. The first burst comes ${first} frames after gauge 100, then one every ${next} frames. These were measured from Champion Arena videos with cutscenes turned off.`,
+    (fps, rl, first, next) => `1秒${fps}フレーム基準で1RLは${rl}フレームです。ゲージ100の${first}フレーム後に1回目のバースト、以降${next}フレームごとに次のバーストとして計算します。カットシーンをオフにしたチャンピオンアリーナの動画から測った値です。`,
   ],
   'ar.note2': [
     '내 니케는 불러온 계정의 오버로드 차지 속도·최대 장탄 수 옵션, 아레나 큐브, 스킬 레벨을 반영합니다. 상대는 칸마다 직접 입력합니다.',
@@ -605,7 +671,6 @@ const STR = {
   'op.boost': ['부스트', 'Boost', 'ブースト'],
   'op.baseHr': ['기본/시', 'Base/hr', '基本/時'],
   'op.appliedHr': ['적용/시', 'With boost/hr', '適用/時'],
-  'op.perHr': ['/시', 'per hour', '/時'],
   'op.perMinCol': ['/분', 'per min', '/分'],
   'op.perDay': ['/24시간', 'per 24 h', '/24時間'],
   'op.next': ['다음 코어더스트 구간', 'Next core dust step', '次のコアダスト区間'],
@@ -658,7 +723,7 @@ const STR = {
   'np.dataOpt': ['옵션', 'With OL', 'OP込み'],
   'np.dAmmo': ['장탄 수', 'Ammo', '装弾数'],
   'np.dCharge': ['차지 시간', 'Charge time', 'チャージ時間'],
-  'np.dChargeCls': ['차속 핵심', 'Charge speed', 'チャージ速度'],
+  'np.dChargeCls': ['차속 중요도', 'Charge speed value', 'チャージ速度の重要度'],
   'np.dElem': ['우월코드', 'Elem.DMG', '有利コード'],
   'np.dAtk': ['공격력', 'ATK', '攻撃力'],
   'np.clsS_core': ['핵심', 'Core', '主力'],
@@ -666,11 +731,10 @@ const STR = {
   'np.clsS_conditional': ['조건부', 'Conditional', '条件付き'],
   'np.clsS_support': ['보조', 'Secondary', '補助'],
   'np.clsS_unk': ['미확인', 'Unverified', '未確認'],
-  'np.olNow': ['현재 오버로드 옵션 종합', 'Overload options - now', '現在のオーバーロードOP 合計'],
-  'np.olChanged': ['변경된 오버로드 옵션 종합', 'Overload options - changed', '変更後のオーバーロードOP 合計'],
+  'np.olNow': ['오버로드 옵션 종합', 'Overload options - total', 'オーバーロードOP 合計'],
+  'np.olVs': [x => `${x} 대비`, x => `vs ${x}`, x => `${x}との差`],
   'np.olFromAcct': ['계정 자료', 'account data', 'アカウントデータ'],
   'np.olFromStart': ['첫 실행 전', 'before the first roll', '初回実行前'],
-  'np.olSame': ['현재와 같음', 'Same as now', '現在と同じ'],
   'np.clsSrc': [s => `2026-11-06 확인 · 출처 ${s}`, s => `Checked 2026-11-06 · source ${s}`, s => `2026-11-06確認・出典 ${s}`],
   'np.clsUnkHint': [
     '차속 예외표에 없는 니케입니다. 차속이 실제로 적용되는지 직접 확인하세요.',
@@ -681,20 +745,51 @@ const STR = {
 
   'np.source': ['탐색 모드', 'Mode', '探索モード'],
   'np.srcSim': ['시뮬레이션', 'Simulate', 'シミュレーション'],
-  'np.srcSimHint': ['무작위로 굴려 봅니다', 'Roll at random here', 'ここでランダムに抽選します'],
+  'np.srcSimHint': ['이 화면에서 무작위로 굴립니다.', 'Rolls at random on this page.', 'この画面でランダムに抽選します。'],
   'np.srcReal': ['실전 기록', 'Log real rolls', '実戦記録'],
-  'np.srcRealHint': ['게임에서 나온 결과를 입력합니다', 'Enter what the game gave you', 'ゲームで出た結果を入力します'],
-  'np.pref': ['재화 우선순위', 'Save which', '節約優先'],
+  'np.srcRealHint': ['게임에서 나온 결과를 입력합니다.', 'You enter what the game gave you.', 'ゲームで出た結果を入力します。'],
+  'np.srcSplit': ['장비, 목표, 기록은 모드마다 니케별로 따로 저장합니다.', 'Gear, targets and the log are stored per mode and per Nikke.', '装備・目標・記録はモードごと、ニケごとに分けて保存します。'],
+  'np.synced': ['다른 브라우저 탭에서 바꾼 기록을 불러왔습니다.', 'Loaded the changes made in another browser tab.', '別のブラウザタブで変更された記録を読み込みました。'],
+  'np.bak': ['저장된 기록을 읽지 못해 새로 시작했습니다', 'Saved records could not be read, so this tab started fresh', '保存された記録を読み込めず、新しく始めました'],
+  'np.bakDesc': ['원본은 지우지 않고 이 브라우저에 보관했습니다. 파일로 내려받아 둘 수 있습니다.', 'The original is kept in this browser and has not been deleted. You can download it as a file.', '元のデータは消さずにこのブラウザに保管しています。ファイルとして保存できます。'],
+  'np.bakSave': ['원본 내려받기', 'Download original', '元データを保存'],
+  'np.bakDrop': ['보관한 원본 지우기', 'Delete kept original', '保管データを消す'],
+  'np.bakDropped': ['보관한 원본을 지웠습니다.', 'Deleted the kept original.', '保管していた元データを消しました。'],
+  'np.undoDo': ['되돌리기', 'Undo', '元に戻す'],
+  'np.undone_run': [n => `소모량과 기록 ${n}건을 지웠습니다.`, n => `Cleared spending and ${n} log entries.`, n => `消費量と記録${n}件を消しました。`],
+  'np.undone_gear': [n => `네 부위를 초기화하고 기록 ${n}건을 지웠습니다.`, n => `Reset all four pieces and cleared ${n} log entries.`, n => `4部位をリセットし、記録${n}件を消しました。`],
+  'np.undone_piece': [(p, n) => `${p} 부위를 초기화하고 기록 ${n}건을 지웠습니다.`, (p, n) => `Reset ${p} and cleared ${n} log entries.`, (p, n) => `${p}をリセットし、記録${n}件を消しました。`],
+  'np.undone_lines': [p => `${p} 부위의 옵션을 비웠습니다.`, p => `Emptied the options on ${p}.`, p => `${p}のOPを空にしました。`],
+  'np.undone_goals': [n => `목표 ${n}개를 지웠습니다.`, n => `Removed ${n} target(s).`, n => `目標${n}個を消しました。`],
+  'np.undone_all': [n => `두 모드에 저장된 니케별 기록 ${n}개를 모두 지웠습니다.`, n => `Deleted all ${n} saved Nikke record(s) in both modes.`, n => `両モードに保存したニケ別の記録${n}個を全て消しました。`],
+  'np.undone_seed': [x => `${x}의 네 부위를 계정 장비로 바꿨습니다. 목표와 기록은 그대로입니다.`, x => `Replaced all four pieces of ${x} with your account gear. Targets and log are unchanged.`, x => `${x}の4部位をアカウントの装備に置き換えました。目標と記録はそのままです。`],
+  'np.undone_keep': [p => `${p}: 기존 효과를 유지했습니다.`, p => `${p}: kept the current effects.`, p => `${p}: 現在の効果を維持しました。`],
+  'np.undone_accept': [p => `${p}: 변경 효과를 적용했습니다.`, p => `${p}: applied the new effects.`, p => `${p}: 変更後の効果を適用しました。`],
+  'np.undone_first': [p => `${p}: 최초 개조 결과를 기록했습니다.`, p => `${p}: logged the first overload.`, p => `${p}: 初回オーバーロードの結果を記録しました。`],
+  'np.undone_try': ['이번 시도와 비용을 기록에서 지웠습니다.', 'Removed this roll and its cost from the log.', '今回の試行と費用を記録から消しました。'],
+  'np.undone_last': ['마지막 기록을 지우고 그 전 장비와 소모량으로 되돌렸습니다.', 'Removed the last entry and restored the gear and spending from before it.', '最後の記録を消し、その前の装備と消費量に戻しました。'],
+  'np.seedPending': ['결과를 입력하지 않은 시도가 있어 장비를 바꾸지 않았습니다. 먼저 결과를 정하거나 취소하세요.', 'A roll is still waiting for its result, so the gear was not replaced. Settle or cancel it first.', '結果が未入力の試行があるため装備を置き換えていません。先に結果を決めるか取り消してください。'],
+  'np.fromAcct': ['계정 장비로', 'Use account gear', 'アカウント装備に'],
+  'np.fromAcctHint': ['불러온 계정 자료의 장비로 네 부위를 맞춥니다. 목표와 기록은 그대로 둡니다', 'Matches all four pieces to the imported account gear. Targets and log stay', '読み込んだアカウントの装備に4部位を合わせます。目標と記録はそのままです'],
+  'np.dock': ['다음 행동', 'Next action', '次の行動'],
+  'np.nextTag': ['다음', 'Next', '次'],
+  'np.dockGoals': ['노릴 옵션을 목표에서 고르세요.', 'Pick the options you are after under Target.', '目標で狙うOPを選んでください。'],
+  'np.dockTiles': ['부위마다 완료까지 드는 평균 비용이 적혀 있습니다.', 'Each piece shows its average cost to finish.', '部位ごとに完了までの平均費用を表示しています。'],
+  'np.dockKinds': ['실행할 행동을 선택하세요.', 'Choose the action to roll.', '実行する行動を選択してください。'],
+  'np.dockBest': [x => `${x} 선택 · 최저 비용`, x => `Pick ${x} · cheapest`, x => `${x}を選択 · 最小コスト`],
+  'np.dockSee': ['부위 보기', 'See pieces', '部位を見る'],
+  'np.dockPick': [x => `${x} 선택`, x => `Choose: ${x}`, x => `${x}を選択`],
+  'np.retry': ['다시 계산', 'Try again', '再計算'],
+  'np.pref': ['재화 우선순위', 'Prioritize', '節約優先'],
   'np.pref_mod': ['모듈 절약', 'Save modules', 'カスモ節約'],
   'np.pref_balanced': ['균형', 'Balanced', 'バランス'],
   'np.pref_key': ['락키 미사용', 'No lock keys', 'ロックキー不使用'],
-  'np.prefHint_mod': ['락키 100개 = 모듈 1개로 계산 (λ 0.01)', 'Counts 100 keys as 1 module (λ 0.01)', 'ロックキー100個 = カスモ1個で計算 (λ 0.01)'],
-  'np.prefHint_balanced': ['락키 10개 = 모듈 1개로 계산 (λ 0.1)', 'Counts 10 keys as 1 module (λ 0.1)', 'ロックキー10個 = カスモ1個で計算 (λ 0.1)'],
-  'np.prefHint_key': ['락키를 쓰지 않는 경로만', 'Only paths that use no lock keys', 'ロックキーを使わない経路のみ'],
+  'np.prefHint_mod': ['락키 100개를 모듈 1개로 계산합니다 (λ 0.01).', 'Counts 100 keys as 1 module (λ 0.01).', 'ロックキー100個をカスモ1個として計算します（λ 0.01）。'],
+  'np.prefHint_balanced': ['락키 10개를 모듈 1개로 계산합니다 (λ 0.1).', 'Counts 10 keys as 1 module (λ 0.1).', 'ロックキー10個をカスモ1個として計算します（λ 0.1）。'],
+  'np.prefHint_key': ['락키를 쓰지 않는 경로만 계산합니다.', 'Only considers paths that use no lock keys.', 'ロックキーを使わない経路だけを計算します。'],
   'np.spent': ['재화 소모량', 'Spent', '消費量'],
   'np.mod': ['모듈', 'Modules', 'カスモ'],
   'np.key': ['락키', 'Lock keys', 'ロックキー'],
-  'np.reset': ['초기화', 'Reset', 'リセット'],
   'np.resetOf': [x => `${x} 소모량을 0으로`, x => `Reset ${x} spent to 0`, x => `${x}の消費を0に`],
   'np.remote': ['옵션작 설정', 'Roll settings', 'OP厳選設定'],
   'np.remoteMin': ['접기', 'Collapse', 'たたむ'],
@@ -710,24 +805,27 @@ const STR = {
   'np.modeOpt': ['종류만', 'Type only', '種類のみ'],
   'np.modeLv': ['최소 단계', 'Min tier', '最低段階'],
   'np.modeTier': ['목표 단계', 'Exact tiers', '目標段階'],
-  'np.modeOptHint': ['단계와 상관없이 옵션 종류만', 'Any tier - the option type is enough', '段階を問わず種類のみ'],
-  'np.modeLvHint': ['모든 줄이 같은 최소 단계 이상', 'Every line at or above one tier', '全ての段が同じ最低段階以上'],
-  'np.modeTierHint': ['줄마다 단계를 따로 지정', 'Set a tier for each line', '段ごとに段階を指定'],
+  'np.modeOptHint': ['단계와 상관없이 옵션 종류만 봅니다.', 'Any tier counts. Only the option type matters.', '段階を問わず、OPの種類だけを見ます。'],
+  'np.modeLvHint': ['모든 줄이 같은 최소 단계 이상이어야 합니다.', 'Every line must reach the same minimum tier.', '全ての段が同じ最低段階以上である必要があります。'],
+  'np.modeTierHint': ['줄마다 단계를 따로 정합니다.', 'Set a tier for each line.', '段ごとに段階を指定します。'],
   'np.tierN': [n => `${n}번째`, n => `#${n}`, n => `${n}本目`],
-  'np.noGoal': ['위에서 노릴 옵션을 고르세요.', 'Pick the options you are after above.', '上で狙うOPを選んでください。'],
+  'np.noGoal': ['옵션을 고르면 줄 수와 단계를 정할 수 있습니다.', 'Pick an option to set its line count and tier.', 'OPを選ぶと、本数と段階を設定できます。'],
+  'np.gearNoGoal': ['목표를 정하면 부위별 추천과 평균 비용이 표시됩니다.', 'Set a target to see a suggestion and average cost for each piece.', '目標を決めると、部位ごとのおすすめと平均費用が表示されます。'],
   'np.remove': ['목표에서 빼기', 'Remove', '目標から外す'],
   'np.prof': ['추천 옵션', 'Recommended lines', 'おすすめOP'],
   'np.profSrc': [d => `${d} 기준`, d => `as of ${d}`, d => `${d}時点`],
   'np.prof_rec': ['권장', 'Budget', '妥協'],
   'np.prof_end': ['종결', 'Endgame', '理想'],
   'np.profNone': ['이 니케의 추천 옵션 자료가 없습니다.', 'No suggestion for this Nikke yet.', 'このニケのおすすめOPはまだありません。'],
+  'np.profFail': ['추천 옵션 자료를 불러오지 못했습니다.', 'Could not load the recommendations.', 'おすすめOPを読み込めませんでした。'],
   'np.profTbd': ['개별 검토 전 - 자동 목표 없음', 'Not reviewed yet - no auto target', '個別検討前 - 自動目標なし'],
   'np.profEmpty': ['-', '-', '-'],
   'np.profApply': ['목표로', 'Use', '目標に'],
+  'np.profHelp': ['추천 옵션 표시 설명', 'How to read the recommendations', 'おすすめOPの見方'],
   'np.profApplyHint': [
-    '지금 목표를 이 안의 줄 수로 바꿉니다. 고르는 칸(점선)은 직접 정하세요.',
-    'Replaces the current target with these line counts. Pick the dashed ones yourself.',
-    '今の目標をこの案の本数に置き換えます。点線の枠は自分で選んでください。',
+    '[목표로]를 누르면 지금 목표를 그 안의 줄 수로 바꿉니다. 고르는 칸(점선)은 직접 정하세요.',
+    '[Use] replaces the current target with these line counts. Pick the dashed ones yourself.',
+    '[目標に]を押すと今の目標をこの案の本数に置き換えます。点線の枠は自分で選んでください。',
   ],
   'np.profHold': ['효과작 보류', 'No rerolls', '厳選不要'],
   'np.profHoldHint': [
@@ -766,11 +864,6 @@ const STR = {
     'The chosen set’s line counts become the target. Dashed items (Crit, pick-N, Flex) are choices - set them yourself.',
     '選んだ案の本数を目標にします。点線の枠（クリ・合計N・余り枠）は自分で選んでください。',
   ],
-  'np.profAskReplace': [
-    '고른 안으로 지금 목표를 바꿉니다. 점선 칸(크리·합 N·잔여)은 고르는 칸이라 직접 정하세요.',
-    'The chosen set replaces your current target. Dashed items (Crit, pick-N, Flex) are choices - set them yourself.',
-    '選んだ案で今の目標を置き換えます。点線の枠（クリ・合計N・余り枠）は自分で選んでください。',
-  ],
   'np.profKeep': ['그대로 두기', 'Keep as is', 'そのまま'],
 
   'np.lines': ['줄 수', 'Lines', '本数'],
@@ -785,14 +878,14 @@ const STR = {
   'np.shot': ['발', ' shots', '発'],
   'np.unitCs': ['× 0.01초 단축', '× 0.01 s cut', '× 0.01秒短縮'],
   'np.needAmmo': [
-    '기본 장탄 자료가 없어 실효값을 계산할 수 없습니다. 위에서 니케를 고르세요.',
-    'No base ammo data, so the effective value can’t be worked out. Pick a Nikke above.',
-    '基本装弾数のデータがないため実効値を計算できません。上でニケを選んでください。',
+    '기본 장탄 자료가 없어 실효값을 계산할 수 없습니다. 니케를 먼저 고르세요.',
+    'No base ammo data, so the effective value can’t be worked out. Pick a Nikke first.',
+    '基本装弾数のデータがないため実効値を計算できません。先にニケを選んでください。',
   ],
   'np.needCharge': [
-    '차지 시간 자료가 없어 실효값을 계산할 수 없습니다. 위에서 니케를 고르세요.',
-    'No charge time data, so the effective value can’t be worked out. Pick a Nikke above.',
-    'チャージ時間のデータがないため実効値を計算できません。上でニケを選んでください。',
+    '차지 시간 자료가 없어 실효값을 계산할 수 없습니다. 니케를 먼저 고르세요.',
+    'No charge time data, so the effective value can’t be worked out. Pick a Nikke first.',
+    'チャージ時間のデータがないため実効値を計算できません。先にニケを選んでください。',
   ],
   'np.pickLv': [n => `${n}번째 줄 목표 단계`, n => `Target tier for line #${n}`, n => `${n}本目の目標段階`],
   'np.effNone': ['아직 해당 옵션이 없습니다', 'None of this option yet', 'まだこのOPがありません'],
@@ -804,21 +897,13 @@ const STR = {
   ],
 
   'np.calc': ['계산', 'Calculate', '計算'],
-  'np.calcDone': ['계산됨', 'Calculated', '計算済み'],
   'np.calcHint': [
     '목표·장비·잠금을 다 정한 뒤 누르세요. 누르기 전에는 계산하지 않습니다.',
     'Press once targets, gear and locks are set. Nothing is calculated until then.',
     '目標・装備・ロックを決めてから押してください。押すまで計算しません。',
   ],
-  'np.calcArmed': [
-    '굴릴 때마다 다음 한 번을 다시 계산합니다. 목표나 장비를 고치면 다시 눌러야 합니다.',
-    'The next roll is re-planned after every result. Editing targets or gear needs another press.',
-    '回すたびに次の1回を再計算します。目標や装備を変えたら押し直してください。',
-  ],
   'np.st_ready': ['계산 전', 'Not calculated yet', '未計算'],
-  'np.st_readyDesc': ['목표와 장비를 확인한 뒤 계산을 누르세요.', 'Check the targets and gear, then press Calculate.', '目標と装備を確認してから計算を押してください。'],
   'np.st_stale': ['입력이 바뀜', 'Inputs changed', '入力が変更されました'],
-  'np.st_staleDesc': ['목표나 장비가 바뀌었습니다. 계산을 다시 누르세요.', 'Targets or gear changed. Press Calculate again for a new suggestion.', '目標や装備が変わりました。計算を押し直すと推奨が出ます。'],
   'np.tableStats': [
     (a, b) => `부위 표 ${a}개는 미리 계산한 정책을 받아 썼고, ${b}개는 직접 계산했습니다.`,
     (a, b) => `${a} piece tables came precomputed; ${b} were solved here.`,
@@ -846,7 +931,6 @@ const STR = {
   'np.matPerm': ['영구 잠금 유지', 'kept locked', 'カスモロック維持'],
   'np.matPermNew': ['영구 잠금', 'perma-locked', 'カスモロック'],
   'np.unlockLines': [s => `${s}번 줄의 영구 잠금은 풉니다`, s => `Unlock line ${s}`, s => `${s}段のロックは解除`],
-  'np.thisCost': ['이번 비용', 'This roll', '今回の費用'],
   'np.costSplit': [
     (r, m, k) => `매회 ${r}` + (m ? ` + 새 잠금 모듈 ${m}` : '') + (k ? ` + 락키 ${k}` : ''),
     (r, m, k) => `${r} per roll` + (m ? ` + ${m} for the new lock` : '') + (k ? ` + ${k} keys` : ''),
@@ -878,6 +962,8 @@ const STR = {
     (pref, l) => `近似推奨・平均消費最小・${pref} (λ ${l})。1部位内のロック・再設定は厳密に解き、4部位の配分・実効値目標は近似です。ニケ1人のみで、ダメージではなく選んだOP目標までの経路です。`,
   ],
   'np.nothingHere': ['맡은 목표 없음', 'nothing assigned', '担当なし'],
+  'np.goalMet': ['달성', 'met', '達成'],
+  'np.goalShort': [n => `목표 단계 ${n}에 못 미침`, n => `below target tier ${n}`, n => `目標段階${n}に未達`],
   'np.pieceOk': ['완료', 'done', '完了'],
   'np.firstIncl': ['최초 개조 포함', 'incl. first overload', '初回OL含む'],
   'np.lineN': [n => `${n}번 줄`, n => `Line ${n}`, n => JA_SLOT(n)],
@@ -947,7 +1033,20 @@ const STR = {
   'np.breaks': [s => `적용하면 이미 넘은 ${s} 목표가 깨집니다`, s => `Applying would break the ${s} target you already met`, s => `適用すると達成済みの${s}目標を割ります`],
   'np.delta': ['목표 변화', 'Target change', '目標の変化'],
   'np.keep': ['효과 유지', 'Keep', '効果維持'],
-  'np.apply': ['효과 변경', 'Apply', '効果変更'],
+  'np.apply': ['변경 효과 적용', 'Apply new effects', '変更後を適用'],
+  'np.whySameKeep': ['두 결과의 남은 비용이 같습니다. 바꿔서 얻는 이득이 없으므로 유지를 추천합니다.', 'Both leave the same cost. Nothing is gained by switching, so keeping is suggested.', '残りの費用はどちらも同じです。変更しても得がないため維持を推奨します。'],
+  'np.whySameApply': ['두 결과의 남은 비용이 같고, 적용해도 낮아지는 옵션이 없습니다.', 'Both leave the same cost, and applying lowers no option.', '残りの費用はどちらも同じで、適用しても下がるOPはありません。'],
+  'np.whyTie': ['완료까지의 비용이 같아 추천하지 않습니다. 아래 장점을 비교해 고르세요.', 'Both leave the same cost, so there is no suggestion. Compare the advantages below.', '完了までの費用が同じため推奨はありません。下の利点を比べて選んでください。'],
+  'np.whyClose': [x => `완료까지의 비용 차이가 평균 모듈 ${x}개로 작아 추천하지 않습니다. 아래 장점을 비교해 고르세요.`, x => `The cost to finish differs by only ${x} modules on average, so there is no suggestion. Compare the advantages below.`, x => `完了までの費用の差が平均カスモ${x}個と小さいため推奨はありません。下の利点を比べて選んでください。`],
+  'np.prosKeep': ['유지의 장점', 'If you keep', '維持の利点'],
+  'np.prosApply': ['적용의 장점', 'If you apply', '適用の利点'],
+  'np.prosCost': [x => `완료까지 평균 모듈 ${x}개 적음`, x => `${x} fewer modules on average to finish`, x => `完了まで平均カスモ${x}個少ない`],
+  'np.prosNone': ['없음', 'None', 'なし'],
+  'np.whyKeep': [x => `유지하는 쪽이 완료까지 평균 모듈 ${x}개만큼 적게 듭니다 (락키 환산 포함).`, x => `Keeping costs ${x} fewer modules on average to finish (keys converted).`, x => `維持のほうが完了まで平均カスモ${x}個分安く済みます (ロックキー換算込み)。`],
+  'np.whyApply': [x => `적용하는 쪽이 완료까지 평균 모듈 ${x}개만큼 적게 듭니다 (락키 환산 포함).`, x => `Applying costs ${x} fewer modules on average to finish (keys converted).`, x => `適用のほうが完了まで平均カスモ${x}個分安く済みます (ロックキー換算込み)。`],
+  'np.whyBreaks': ['적용하면 이미 채운 목표가 깨지므로 유지를 추천합니다.', 'Applying would break a target you already met, so keeping is suggested.', '適用すると達成済みの目標を割るため、維持を推奨します。'],
+  'np.sameAsk': ['실행 전 값과 같습니다. 게임에서도 같은 결과가 나왔다면 한 번 더 누르세요.', 'This matches the values from before the roll. If the game really gave the same result, press again.', '実行前の値と同じです。ゲームでも同じ結果なら、もう一度押してください。'],
+  'np.confirmSame': ['같은 결과로 기록', 'Log the same result', '同じ結果で記録'],
   'np.recommended': ['추천', 'suggested', '推奨'],
   'np.firstNoKeep': ['최초 개조는 결과를 고를 수 없습니다.', 'There is no keep option on a first overload.', '初回オーバーロードは結果を選べません。'],
   'np.firstOk': ['확인', 'OK', '確認'],
@@ -971,22 +1070,42 @@ const STR = {
     'Only this log is rolled back - nothing comes back in the game.',
     'この記録だけを戻します。ゲーム内で使った資材や装備は戻りません。',
   ],
-  'np.undoConfirm': [
-    '마지막 시도를 기록에서 지우고 그 전 장비·재화 기록으로 되돌립니다. 게임 안에서는 아무것도 돌아오지 않습니다. 계속할까요?',
-    'Remove the last try from the log and restore the gear and counts from before it? Nothing is refunded in the game.',
-    '最後の試行を記録から消し、その前の装備・資材の記録に戻します。ゲーム内では何も戻りません。続けますか？',
-  ],
-  'np.clear': ['전체 초기화', 'Reset everything', '全てリセット'],
-  'np.clearConfirm': ['선택한 니케, 장비, 목표, 기록을 모두 지웁니다. 계속할까요?', 'Clear the selected Nikke, gear, targets and log?', '選択したニケ・装備・目標・記録を全て消します。続けますか？'],
-  'np.clearHint': ['선택한 니케, 장비, 목표, 소모량, 기록을 모두 지웁니다', 'Clears the selected Nikke, gear, targets, spending and log', '選択したニケ・装備・目標・消費量・記録を全て消します'],
-  'np.clearCard': ['비우기', 'Clear', '空にする'],
-  'np.restore': ['처음 상태로', 'Back to start', '最初の状態に'],
+  'np.noNikke': ['니케 미선택', 'No Nikke selected', 'ニケ未選択'],
+  'np.recFile': ['기록 파일', 'Record file', '記録ファイル'],
+  'np.export': ['내보내기', 'Export', '書き出し'],
+  'np.exportHint': ['두 모드에 저장된 니케별 기록을 파일로 저장합니다. 계정 자료는 넣지 않습니다', 'Saves the Nikke records of both modes to a file. Your account roster is not included', '両モードのニケ別記録をファイルに保存します。アカウントデータは含みません'],
+  'np.import': ['불러오기', 'Import', '読み込み'],
+  'np.importHint': ['내보낸 기록 파일을 지금 기록에 합칩니다', 'Merges an exported record file into your records', '書き出した記録ファイルを現在の記録に統合します'],
+  'np.impTitle': ['기록 불러오기', 'Import records', '記録の読み込み'],
+  'np.impAt': [d => `${d}에 내보낸 파일`, d => `Exported ${d}`, d => `${d}に書き出したファイル`],
+  'np.impAsk': [n => `니케 ${n}명의 기록이 이미 있고 내용이 다릅니다. 어느 쪽을 남길지 고르세요.`, n => `${n} record(s) already exist with different contents. Choose which to keep.`, n => `${n}体分の記録がすでにあり、内容が異なります。どちらを残すか選んでください。`],
+  'np.impRow': [(a, b) => `지금 ${a}회, 파일 ${b}회 시도`, (a, b) => `now ${a} tries, file ${b} tries`, (a, b) => `現在${a}回、ファイル${b}回`],
+  'np.impMore': [n => `그 밖에 ${n}개`, n => `and ${n} more`, n => `ほか${n}件`],
+  'np.impMine': ['지금 기록 유지', 'Keep current records', '現在の記録を残す'],
+  'np.impMineHint': [(n, a) => `겹치는 기록 ${n}개는 그대로 두고 새 기록 ${a}개만 추가합니다.`, (n, a) => `Leaves the ${n} overlapping record(s) as they are and adds ${a} new one(s).`, (n, a) => `重なる記録${n}件はそのまま残し、新しい記録${a}件だけを追加します。`],
+  'np.impFile': ['파일의 기록으로 바꾸기', 'Replace with the file', 'ファイルの記録に置き換える'],
+  'np.impFileHint': [(n, a) => `겹치는 기록 ${n}개를 파일 내용으로 바꾸고 새 기록 ${a}개를 추가합니다.`, (n, a) => `Replaces the ${n} overlapping record(s) and adds ${a} new one(s).`, (n, a) => `重なる記録${n}件をファイルの内容に置き換え、新しい記録${a}件を追加します。`],
+  'np.impDone': [n => `기록 ${n}개를 불러왔습니다.`, n => `Imported ${n} record(s).`, n => `記録${n}件を読み込みました。`],
+  'np.impSkipped': [n => `읽을 수 없거나 빈 기록 ${n}개는 제외했습니다.`, n => `Skipped ${n} unreadable or empty record(s).`, n => `読み込めない記録や空の記録${n}件は除きました。`],
+  'np.impSame': ['파일의 기록이 지금 기록과 같습니다. 바뀐 내용은 없습니다.', 'The file matches your current records. Nothing changed.', 'ファイルの記録は現在の記録と同じです。変更はありません。'],
+  'np.impBad_read': ['파일을 읽지 못했습니다. 내보낸 기록 파일(.json)이 맞는지 확인하세요.', 'The file could not be read. Check that it is an exported record file (.json).', 'ファイルを読み込めませんでした。書き出した記録ファイル(.json)か確認してください。'],
+  'np.impBad_kind': ['옵션작 기록 파일이 아닙니다. 계정 자료 파일은 전투력 계산기 탭에서 불러오세요.', 'This is not a record file. Load an account roster in the CP calculator tab.', 'OP厳選の記録ファイルではありません。アカウントデータは戦闘力計算機タブで読み込んでください。'],
+  'np.impBad_newer': ['더 새로운 형식의 파일입니다. 페이지를 새로고침한 뒤 다시 불러오세요.', 'This file uses a newer format. Reload the page and import again.', 'より新しい形式のファイルです。ページを再読み込みしてからもう一度読み込んでください。'],
+  'np.impBad_empty': ['파일에 불러올 기록이 없습니다.', 'The file has no records to import.', 'ファイルに読み込める記録がありません。'],
+  'np.impBad_big': ['20MB 가 넘는 파일은 읽지 않습니다. 내보낸 기록 파일이 맞는지 확인하세요.', 'Files over 20 MB are not read. Check that it is an exported record file.', '20MBを超えるファイルは読み込みません。書き出した記録ファイルか確認してください。'],
+  'np.wipe': ['기록 지우기', 'Clear records', '記録を消す'],
+  'np.wipeRun': ['소모량과 시도 기록 지우기', 'Clear spending and rolls', '消費量と試行記録を消す'],
+  'np.wipeRunHint': ['이 니케의 모듈, 락키 소모량과 시도 횟수를 0으로 되돌립니다. 장비와 목표는 그대로입니다.', 'Sets this Nikke’s modules, lock keys and tries to 0. Gear and targets stay.', 'このニケのカスモ・ロックキー消費量と試行回数を0に戻します。装備と目標はそのままです。'],
+  'np.wipeGear': ['네 부위 비우기', 'Empty all four pieces', '4部位を空にする'],
+  'np.wipeGearHint': ['이 니케의 네 부위를 개조 전으로 되돌리고 소모량과 시도 기록을 지웁니다.', 'Puts this Nikke’s four pieces back to not overloaded and clears spending and rolls.', 'このニケの4部位をOL前に戻し、消費量と試行記録を消します。'],
+  'np.wipeAll': ['모든 니케 기록 지우기', 'Delete every Nikke’s records', '全ニケの記録を消す'],
+  'np.wipeAllHint': ['실전 기록과 시뮬레이션에 저장된 모든 니케의 장비, 목표, 소모량, 시도 기록을 지웁니다.', 'Deletes the gear, targets, spending and rolls of every Nikke in both modes.', '実戦記録とシミュレーションに保存した全ニケの装備・目標・消費量・試行記録を消します。'],
+  'np.clearGoals': ['목표 비우기', 'Clear targets', '目標を空にする'],
+  'np.restoreAll': ['네 부위 처음 상태로', 'All four back to start', '4部位を最初の状態に'],
+  'np.restoreOf': [p => `${p} 처음 상태로`, p => `${p} back to start`, p => `${p}を最初の状態に`],
   'np.restoreHint': ['네 부위를 첫 실행 전 상태로 되돌리고 소모량과 기록을 지웁니다', 'Puts all four pieces back to how they were before the first roll and clears spending and the log', '4部位を初回実行前の状態に戻し、消費量と記録を消します'],
   'np.restorePieceHint': ['이 부위만 첫 실행 전 상태로 되돌리고 이 부위의 소모량과 기록을 뺍니다', 'Puts this piece back to how it was before the first roll and removes its spending and log entries', 'この部位だけ初回実行前の状態に戻し、この部位の消費量と記録を除きます'],
-  'np.clearGearHint': ['네 부위를 모두 개조 전으로 비우고 소모량과 기록을 지웁니다', 'Empties all four pieces (not overloaded) and clears spending and the log', '4部位を全てOL前に戻し、消費量と記録を消します'],
-  'np.clearPieceHint': ['이 부위를 개조 전으로 비우고 이 부위의 소모량과 기록을 뺍니다', 'Empties this piece (not overloaded) and removes its spending and log entries', 'この部位をOL前に戻し、この部位の消費量と記録を除きます'],
   'np.clearGoalsHint': ['목표를 모두 지웁니다', 'Removes every target', '目標を全て消します'],
-  'np.resetRunHint': ['모듈, 락키 소모량과 시도 횟수를 0으로', 'Reset modules, lock keys and tries to 0', 'カスモ・ロックキー消費量と試行回数を0に'],
 
   'np.scopeAll': ['전체 부위 최적화', 'All four pieces', '全部位を最適化'],
   'np.scopePiece': ['선택한 부위만 최적화', 'Selected piece only', '選択部位のみ最適化'],
@@ -1001,7 +1120,7 @@ const STR = {
   'np.totalMean': ['전체 완료까지 평균', 'Average to finish everything', '全体完了までの平均'],
   'np.tileHint': ['작업할 부위를 선택하세요.', 'Select the piece to work on.', '作業する部位を選択してください。'],
   'np.panel': ['개조 장비 효과', 'Overload effects', 'オーバーロード効果'],
-  'np.panelNone': ['위에서 부위를 선택하면 효과, 잠금, 판단 근거가 표시됩니다.', 'Select a piece above to see its effects, locks and the numbers behind the suggestion.', '上で部位を選択すると、効果・ロック・判断根拠が表示されます。'],
+  'np.panelNone': ['부위를 선택하면 효과, 잠금, 판단 근거가 표시됩니다.', 'Select a piece to see its effects, locks and the numbers behind the suggestion.', '部位を選択すると、効果・ロック・判断根拠が表示されます。'],
   'np.roundInfo': [(n, c) => `이 부위 ${n}회 시도 · 직전: ${c}`, (n, c) => `${n} rolls on this piece · last: ${c}`, (n, c) => `この部位 ${n}回・直前: ${c}`],
   'np.pieceGoal': ['이 부위 목표', 'Target for this piece', 'この部位の目標'],
   'np.pieceGoalAuto': ['전체 배분 결과', 'from the overall split', '全体配分の結果'],
@@ -1016,7 +1135,7 @@ const STR = {
   'np.pgSlow': ['11단계 이상의 3필 또는 2필2선 조합이 아닌 경우 사용 기기에서 직접 계산합니다. Apple M4 기준으로 목표 3개 이하는 약 1초, 4개는 최대 약 30초, 5개는 약 70초, 6개는 약 90초가 걸리며, 사용 환경에 따라 달라집니다.', 'Unless every target is level 11 or higher and the set is 3 required or 2 required + 2 optional, it is solved on your device. On an Apple M4: about 1 s for up to 3 targets, up to about 30 s for 4, about 70 s for 5, about 90 s for 6. Times vary with your device.', '11段階以上の「必須3」または「必須2+選択2」の組み合わせ以外は、ご利用の端末で直接計算します。Apple M4 基準で目標3個以下は約1秒、4個は最大約30秒、5個は約70秒、6個は約90秒かかり、ご利用の環境によって変わります。'],
   'np.pgReset': ['배분값으로 되돌리기', 'Back to the split', '配分値に戻す'],
   'np.pieceDone': ['이 부위 목표 완료', 'This piece is done', 'この部位は完了'],
-  'np.pieceDoneDesc': ['위에서 다른 부위를 선택하세요.', 'Select another piece above.', '上で他の部位を選択してください。'],
+  'np.pieceDoneDesc': ['다른 부위를 선택하세요.', 'Select another piece.', '他の部位を選択してください。'],
   'np.lockS_none': ['잠금 없음', 'No lock', 'ロックなし'],
   'np.lockS_held': ['모듈 잠금 유지', 'Module lock kept', 'カスモロック維持'],
   'np.lockS_new': ['모듈 잠금', 'Module lock', 'カスモロック'],
@@ -1028,7 +1147,7 @@ const STR = {
   'np.heldAlready': ['게임에서 이미 모듈로 잠근 줄 (추가 비용 없음)', 'Already module-locked in game (no extra cost)', 'ゲーム内で既にカスモロック済み (追加費用なし)'],
   'np.kindFirst': ['최초 개조', 'First overload', '初回オーバーロード'],
   'np.followRec': ['추천대로 맞추기', 'Match the suggestion', '推奨に合わせる'],
-  'np.recMoved': ['추천 행동이 바뀌었습니다. 아래에서 다시 선택하세요.', 'The suggestion changed. Pick again below.', '推奨が変わりました。下で選び直してください。'],
+  'np.recMoved': ['추천 행동이 바뀌었습니다. 확인하고 다시 선택하세요.', 'The suggestion changed. Check it and choose again.', '推奨が変わりました。確認して選び直してください。'],
   'np.basis': ['판단 근거', 'The numbers', '判断根拠'],
   'np.colAct': ['행동', 'Action', '行動'],
   'np.colCost': ['이번 비용', 'This roll', '今回の費用'],
@@ -1050,7 +1169,7 @@ const STR = {
   'np.simVisits': ['평균 방문', 'Avg visits', '平均訪問'],
   'np.simNote': [n => `지금 상태에서 추천 행동만 따라 ${n}회 진행한 결과입니다. 옵션 옆 숫자는 단계 범위이고, 초록색은 목표를 채운 줄입니다.`, n => `${n} runs from the current state, always following the suggestion. Numbers after an option are its tier range; green lines meet the target.`, n => `現在の状態から推奨のみに従って${n}回進めた結果です。OPの横の数字は段階の範囲、緑は目標を満たした段です。`],
   'np.naReset': ['목표 단계에 못 미친 줄이 없어 계산하지 않음', 'Not evaluated (no target line is below its tier)', '目標段階に届いていない段がないため計算対象外'],
-  'np.basisNote': ['추천은 이 부위 완료까지 기대 비용이 가장 작은 행동입니다. 재화 환산 기준:', 'The suggestion is the action with the lowest expected cost to finish this piece. Weighing:', '推奨はこの部位の完了までの期待コストが最小の行動です。換算基準:'],
+  'np.basisNote': ['추천은 이 부위 완료까지 기대 비용이 가장 작은 행동입니다. 재화 우선순위:', 'The suggestion is the action with the lowest expected cost to finish this piece. Save which:', '推奨はこの部位の完了までの期待コストが最小の行動です。節約優先:'],
   'np.remainAfter': ['남은 평균', 'left', '残り平均'],
 
   /* 특특요 탭 (intercept.js 에서 ctx.t 로 받아 쓴다) */
@@ -1060,15 +1179,15 @@ const STR = {
   'ic.mode': ['진입 모드', 'Boss', '進入モード'],
   'ic.modeModule': ['모듈 (크라켄)', 'Modules (Kraken)', 'カスモ (クラーケン)'],
   'ic.modeModuleFull': [
-    '크라켄에 들어가면 모듈 랜덤박스가 뜬다',
+    '크라켄에서는 모듈 랜덤박스가 나옵니다',
     'Kraken drops the module random box',
-    'クラーケンに入るとカスタムモジュールのランダムボックスが出る',
+    'クラーケンではカスタムモジュールのランダムボックスが出ます',
   ],
   'ic.modeEquip': ['기업장비 (그 외)', 'Gear (other bosses)', '企業装備 (その他)'],
   'ic.modeEquipFull': [
-    '크라켄을 뺀 나머지 보스는 기업장비 랜덤박스가 뜬다',
+    '크라켄을 뺀 나머지 보스에서는 기업장비 랜덤박스가 나옵니다',
     'Every boss except Kraken drops the manufacturer-gear box',
-    'クラーケン以外のボスは企業装備ランダムボックスが出る',
+    'クラーケン以外のボスでは企業装備ランダムボックスが出ます',
   ],
   'ic.burst': ['풀버스트 이벤트', 'Full Burst event', 'フルバーストデイ'],
   'ic.burstOff': ['평상시', 'Normal day', '通常日'],
@@ -1083,9 +1202,9 @@ const STR = {
   ],
   'ic.step': ['단계', 'Step', '段階'],
   'ic.gamesNote': [
-    (e, g) => `하루 진입 ${e}회 · 게임 ${g}회. 진입 횟수는 기본 3회에 싱크로 부스트(싱크로 디바이스 400·600레벨)마다 1회씩 늘어난다. 풀버스트는 골라 쓰는 게 아니라 이벤트로 적용되는 날이 따로 있고, 그날은 진입당 2게임이 된다.`,
+    (e, g) => `하루 진입 ${e}회 · 게임 ${g}회. 진입 횟수는 기본 3회이고, 싱크로 부스트(싱크로 디바이스 400·600레벨)마다 1회씩 늘어납니다. 풀버스트 이벤트는 정해진 날에만 적용되며, 그날은 진입 1회가 2게임이 됩니다.`,
     (e, g) => `${e} entries a day → ${g} games. The base 3 entries go up by one at each Synchro Boost (Synchro Device Lv. 400 and 600). Full Burst is not something you switch on - it applies on event days, and those days give 2 games per entry.`,
-    (e, g) => `1日${e}回進入・${g}ゲーム。進入回数は基本3回に、シンクロブースト（シンクロデバイス Lv.400・600）ごとに1回ずつ増える。フルバーストデイは自分で選ぶものではなく適用される日が決まっていて、その日は進入あたり2ゲームになる。`,
+    (e, g) => `1日${e}回進入・${g}ゲーム。進入回数は基本3回に、シンクロブースト（シンクロデバイス Lv.400・600）ごとに1回ずつ増えます。フルバーストデイは決まった日にだけ適用され、その日は進入1回が2ゲームになります。`,
   ],
 
   'ic.view': ['보기', 'View', '表示'],
@@ -1094,21 +1213,21 @@ const STR = {
   'ic.axisCum': ['k개 이상', 'k or more', 'k個以上'],
   'ic.withPieces': ['모듈피스 확정분 포함', 'Include guaranteed pieces', 'ピース確定分を含む'],
   'ic.withPiecesHint': [
-    '모듈피스는 확률이 아니라 매 게임 확정으로 들어온다. 켜면 피스 100개마다 완성되는 모듈 수만큼 분포가 통째로 오른쪽으로 밀린다 - 하루에 실제로 늘어나는 모듈 총 개수가 된다. (남는 피스가 다음날로 이월되는 것은 반영하지 않는다)',
+    '모듈피스는 매 게임 확정으로 들어옵니다. 켜면 피스 100개마다 완성되는 모듈 수만큼 분포가 오른쪽으로 옮겨져, 하루에 실제로 늘어나는 모듈 총 개수를 보여 줍니다. 남는 피스가 다음날로 이월되는 것은 반영하지 않습니다.',
     'Module pieces are guaranteed, not rolled. Turning this on shifts the whole distribution right by the modules those pieces complete, giving the total modules gained in a day. Leftover pieces carrying into the next day are not modelled.',
-    'カスタムモジュールピースは確率ではなく毎ゲーム確定で入る。オンにするとピース100個ごとに完成する分だけ分布が右にずれ、1日に実際に増える総数になる。余ったピースの翌日繰り越しは考慮しない。',
+    'カスタムモジュールピースは毎ゲーム確定で入ります。オンにするとピース100個ごとに完成する分だけ分布が右にずれ、1日に実際に増える総数を示します。余ったピースの翌日繰り越しは考慮しません。',
   ],
 
   'ic.about': ['이 표에 대해', 'About', 'この表について'],
   'ic.aboutModel': [
-    '모듈 모드는 게임 1회 분포를 게임 수만큼 합성곱한 정확한 값이고, 장비 모드는 이항분포 B(게임 수, 장비박스 출현율)다. 근사가 아니다.',
+    '모듈 모드는 게임 1회 분포를 게임 수만큼 합성곱한 값이고, 장비 모드는 이항분포 B(게임 수, 장비박스 출현율)입니다. 둘 다 근사가 아니라 정확한 값입니다.',
     'Module mode is the exact distribution - one game convolved with itself once per game. Gear mode is the binomial B(games, gear-box rate). Neither is an approximation.',
-    'カスモモードは1ゲーム分布をゲーム数だけ畳み込んだ厳密値、装備モードは二項分布 B(ゲーム数, 装備箱出現率)。近似ではない。',
+    'カスモモードは1ゲーム分布をゲーム数だけ畳み込んだ値、装備モードは二項分布 B(ゲーム数, 装備箱出現率) です。どちらも近似ではなく厳密値です。',
   ],
   'ic.aboutSource': [
-    '수급량 표 두 개(3.5주년 이전 / 이후)에서 그때그때 계산한다.',
+    '3.5주년 이전과 이후의 수급량 표에서 바로 계산합니다.',
     'Computed on the fly from the two drop-rate tables (pre / post 3.5th anniversary).',
-    '2つの排出率表（3.5周年以前／以降）からその都度計算する。',
+    '3.5周年以前と以降の排出率表から直接計算します。',
   ],
 
   'ic.pre': ['3.5주년 이전', 'Pre-3.5th', '3.5周年以前'],
@@ -1118,18 +1237,35 @@ const STR = {
   'ic.ratio': ['배율', 'Ratio', '倍率'],
   'ic.item': ['항목', 'Item', '項目'],
   'ic.shape': ['분포', 'Shape', '分布'],
-  'ic.wasValue': [v => `이전 ${v}`, v => `was ${v}`, v => `以前 ${v}`],
+
+  'ic.syncFrom': [
+    lv => `불러온 계정의 싱크로 레벨 ${lv}에 맞췄습니다.`,
+    lv => `Set from your account's Synchro level (${lv}).`,
+    lv => `読み込んだアカウントのシンクロレベル ${lv} に合わせました。`,
+  ],
+  'ic.todayModule': ['하루 예상 모듈', 'Expected modules a day', '1日の予想カスモ'],
+  'ic.todayModuleSub': [
+    (s, g, box, pc) => `${s}단계 · 하루 ${g}게임. 랜덤박스 ${box}개 + 모듈피스로 만드는 ${pc}개`,
+    (s, g, box, pc) => `Step ${s}, ${g} games a day. ${box} from random boxes + ${pc} from module pieces`,
+    (s, g, box, pc) => `${s}段階・1日${g}ゲーム。ランダムボックス ${box}個 + ピースで作る ${pc}個`,
+  ],
+  'ic.todayEquip': ['하루 예상 기업장비 박스', 'Expected gear boxes a day', '1日の予想企業装備箱'],
+  'ic.todayEquipSub': [
+    (s, g, mon) => `${s}단계 · 하루 ${g}게임. 30일이면 ${mon}개`,
+    (s, g, mon) => `Step ${s}, ${g} games a day. ${mon} over 30 days`,
+    (s, g, mon) => `${s}段階・1日${g}ゲーム。30日で${mon}個`,
+  ],
 
   'ic.summary': ['3.5주년 전후 비교', 'Before vs after the 3.5th', '3.5周年の前後比較'],
   'ic.summaryModule': [
-    (s, g) => `${s}단계 · 하루 ${g}게임 기준, 크라켄에서 나오는 하루치 모듈.`,
+    (s, g) => `${s}단계 · 하루 ${g}게임 기준으로 크라켄에서 하루에 나오는 모듈입니다.`,
     (s, g) => `Step ${s}, ${g} games a day - modules from Kraken in one day.`,
-    (s, g) => `${s}段階・1日${g}ゲーム。クラーケンから1日に出るカスタムモジュール。`,
+    (s, g) => `${s}段階・1日${g}ゲーム。クラーケンから1日に出るカスタムモジュールです。`,
   ],
   'ic.summaryEquip': [
-    (s, g) => `${s}단계 · 하루 ${g}게임 기준, 크라켄을 뺀 보스에서 나오는 하루치 기업장비 박스.`,
+    (s, g) => `${s}단계 · 하루 ${g}게임 기준으로 크라켄을 뺀 보스에서 하루에 나오는 기업장비 박스입니다.`,
     (s, g) => `Step ${s}, ${g} games a day - gear boxes from the non-Kraken bosses in one day.`,
-    (s, g) => `${s}段階・1日${g}ゲーム。クラーケン以外のボスから1日に出る企業装備箱。`,
+    (s, g) => `${s}段階・1日${g}ゲーム。クラーケン以外のボスから1日に出る企業装備箱です。`,
   ],
   'ic.mean': ['하루 기대값 E[X]', 'Daily mean E[X]', '1日期待値 E[X]'],
   'ic.sd': ['표준편차 σ', 'Std. dev. σ', '標準偏差 σ'],
@@ -1138,26 +1274,26 @@ const STR = {
   'ic.eachKind': ['노리는 1종 기대값', 'One specific piece', '狙った1種の期待値'],
   'ic.perMonth': ['30일 누적 기대값', 'Over 30 days', '30日累計'],
   'ic.piecesNote': [
-    (ad, al, bd, bl, per) => `모듈피스는 ${per}개마다 모듈 1개가 된다 - 이전 ${ad}개(+${al}피스 남음), 이후 ${bd}개(+${bl}피스 남음). 이 몫은 확률이 아니라 확정이라 아래 분포에는 들어가지 않는다.`,
+    (ad, al, bd, bl, per) => `모듈피스 ${per}개로 모듈 1개를 만듭니다. 이전 ${ad}개(+${al}피스 남음), 이후 ${bd}개(+${bl}피스 남음)입니다. 확정으로 들어오는 몫이라 아래 분포에는 넣지 않습니다.`,
     (ad, al, bd, bl, per) => `Every ${per} pieces complete one module - pre ${ad} (+${al} left over), post ${bd} (+${bl} left over). That part is guaranteed, so it is not part of the distribution below.`,
-    (ad, al, bd, bl, per) => `ピースは${per}個ごとにモジュール1個になる - 以前 ${ad}個(+${al}余り)、以降 ${bd}個(+${bl}余り)。確定分なので下の分布には含まれない。`,
+    (ad, al, bd, bl, per) => `ピース${per}個でモジュール1個になります。以前 ${ad}個(+${al}余り)、以降 ${bd}個(+${bl}余り)です。確定分なので下の分布には含みません。`,
   ],
   'ic.eachNote': [
-    n => `장비 랜덤박스에서 나오는 종류는 ${n}가지(4부위 × 5기업)이고 전부 같은 확률이다.`,
+    n => `장비 랜덤박스에서 나오는 종류는 ${n}가지(4부위 × 5기업)이고 확률은 모두 같습니다.`,
     n => `The gear box rolls one of ${n} kinds (4 slots × 5 manufacturers), all equally likely.`,
-    n => `装備箱から出る種類は${n}通り（4部位×5企業）で、すべて同確率。`,
+    n => `装備箱から出る種類は${n}通り（4部位×5企業）で、確率はすべて同じです。`,
   ],
 
   'ic.params': [s => `${s}단계 수급량`, s => `Step ${s} drop rates`, s => `${s}段階の排出率`],
   'ic.paramsHint': [
-    '아래 분포는 전부 이 값들에서 나온다.',
+    '아래 분포는 모두 이 값으로 계산합니다.',
     'Everything below is derived from these values.',
-    '以下の分布はすべてこの値から出る。',
+    '以下の分布はすべてこの値から計算します。',
   ],
   'ic.paramsFoot': [
-    '흐린 줄은 지금 보고 있는 모드에서 쓰이지 않는 값이다.',
+    '흐린 줄은 지금 보고 있는 모드에서 쓰지 않는 값입니다.',
     'Dimmed rows are not used by the mode you are viewing.',
-    '薄い行は今のモードでは使われない値。',
+    '薄い行は今のモードでは使わない値です。',
   ],
   'ic.pPieces': ['모듈피스 / 게임', 'Module pieces / game', 'ピース / ゲーム'],
   'ic.pBox': ['모듈박스 출현율 (%)', 'Module box rate (%)', 'カスモ箱 出現率 (%)'],
@@ -1169,14 +1305,14 @@ const STR = {
   'ic.distPmf': ['일일 획득 확률 분포', 'Daily distribution', '1日の獲得確率分布'],
   'ic.distCum': ['일일 누적 확률 분포', 'Daily cumulative distribution', '1日の累積確率分布'],
   'ic.distPmfHint': [
-    u => `하루에 ${u} 정확히 k개 얻을 확률(%).`,
+    u => `하루에 ${u} 정확히 k개 얻을 확률(%)입니다.`,
     u => `Chance (%) of getting exactly k ${u} in a day.`,
-    u => `1日にちょうどk個の${u}を得る確率(%)。`,
+    u => `1日にちょうどk個の${u}を得る確率(%)です。`,
   ],
   'ic.distCumHint': [
-    u => `하루에 ${u} k개 이상 얻을 확률(%). '적어도 몇 개는 나온다'를 보려면 이쪽.`,
+    u => `하루에 ${u} k개 이상 얻을 확률(%)입니다. 최소 몇 개가 나오는지 볼 때 씁니다.`,
     u => `Chance (%) of getting at least k ${u} in a day - use this to read "at least N".`,
-    u => `1日にk個以上の${u}を得る確率(%)。「最低でも何個」を見るならこちら。`,
+    u => `1日にk個以上の${u}を得る確率(%)です。最低何個出るかを見るときに使います。`,
   ],
   /* 한국어는 목적격 조사까지 붙여 둔다 (모듈'을' / 장비 박스'를') */
   'ic.unitModule': ['모듈을', 'modules', 'カスモ'],
@@ -1186,9 +1322,9 @@ const STR = {
 
   'ic.bySteps': ['단계별 기대값', 'Mean by step', '段階別の期待値'],
   'ic.byStepsHint': [
-    '지금 조건 그대로 단계만 바꿔가며 본 하루 기대값. 단계 숫자를 누르면 그 단계로 옮겨간다.',
+    '지금 조건에서 단계만 바꿨을 때의 하루 기대값입니다. 단계 숫자를 누르면 그 단계로 바뀝니다.',
     'Daily mean at every step under the current settings. Click a step number to switch to it.',
-    '今の条件のまま段階だけ変えた1日期待値。段階の数字を押すとその段階に切り替わる。',
+    '今の条件のまま段階だけ変えた1日期待値です。段階の数字を押すとその段階に切り替わります。',
   ],
 
   /* 싱크로 레벨 상한 (synccap.js 에서 ctx.t 로 받아 쓴다) */
@@ -1207,11 +1343,12 @@ const STR = {
     '니케가 도달 가능한 최대 레벨', 'Max level a Nikke can reach', 'ニケが到達可能な最大レベル',
   ],
   'sc.total': ['합계', 'Total', '合計'],
+  'sc.show': ['계산 내역', 'Breakdown', '計算の内訳'],
   /* 카드가 좁아 설명은 제목 hover 로 뺀다 */
   'sc.how': [
-    (b, s) => `기준일까지 출시된 니케를 등급별로 세어 «니케 수 × (1 + 돌파 × ${s})» 를 더하고, 니케 최대 레벨 ${b} 을 얹은 값. 돌파·배수는 게임 상수라 고정이다.`,
+    (b, s) => `기준일까지 출시된 니케를 등급별로 세어 «니케 수 × (1 + 돌파 × ${s})» 를 더하고, 여기에 니케 최대 레벨 ${b}을 더한 값입니다. 돌파와 배수는 게임에서 고정된 값입니다.`,
     (b, s) => `Counts Nikkes released on or before the date, adds «count × (1 + limit break × ${s})» per rarity, plus the Nikke level cap of ${b}. Limit break and multiplier are fixed game constants.`,
-    (b, s) => `基準日までに実装されたニケを等級別に数え、«ニケ数 × (1 + 凸 × ${s})» を足し、ニケ最大レベル ${b} を加えた値。限界突破と倍率はゲーム定数で固定。`,
+    (b, s) => `基準日までに実装されたニケを等級別に数え、«ニケ数 × (1 + 凸 × ${s})» を足し、ニケ最大レベル ${b} を加えた値です。限界突破と倍率はゲーム内で固定された値です。`,
   ],
   'sc.unknown': [
     n => `출시일이 없는 ${n}명은 세지 않았습니다.`,
@@ -1225,12 +1362,25 @@ const STR = {
   'ui.mekami': ['메카미 - 스쿼드 DPS 시뮬레이터', 'Mekami - squad DPS simulator',
                 'メカミ - スクワッドDPSシミュレータ'],
   'ui.theme': ['테마 전환', 'Toggle theme', 'テーマ切替'],
+  'ui.unsaved_full': [
+    '브라우저 저장 공간이 부족해 최근 변경을 저장하지 못했습니다. 이 탭을 닫거나 새로고침하면 사라집니다. 옵션작 탭에서 쓰지 않는 기록을 초기화하면 다시 저장합니다.',
+    'Browser storage is full, so recent changes were not saved. Closing or reloading this tab loses them. Reset records you no longer need in the rolls tab and saving resumes.',
+    'ブラウザの保存容量が不足し、最近の変更を保存できませんでした。このタブを閉じるか再読み込みすると失われます。厳選タブで不要な記録をリセットすると、もう一度保存します。',
+  ],
+  'ui.unsaved_blocked': [
+    '브라우저가 이 사이트의 저장을 막고 있어 변경한 내용을 저장하지 못했습니다. 이 탭을 닫거나 새로고침하면 사라집니다. 저장하려면 브라우저 설정에서 이 사이트의 데이터(쿠키) 저장을 허용하세요.',
+    'Your browser blocks storage for this site, so your changes were not saved. Closing or reloading this tab loses them. To keep changes, allow this site to store data (cookies) in your browser settings.',
+    'ブラウザがこのサイトの保存を禁止しているため、変更を保存できませんでした。このタブを閉じるか再読み込みすると失われます。保存するには、ブラウザの設定でこのサイトのデータ(Cookie)の保存を許可してください。',
+  ],
   'ui.close': ['닫기', 'Close', '閉じる'],
   'ui.toLight': ['라이트 모드로 전환', 'Switch to light mode', 'ライトモードに切替'],
   'ui.toDark': ['다크 모드로 전환', 'Switch to dark mode', 'ダークモードに切替'],
+  'ui.skip': ['본문으로 건너뛰기', 'Skip to content', '本文へスキップ'],
   'ui.filters': ['필터', 'Filters', '絞り込み'],
   'ui.filterOpen': ['필터 열기', 'Show filters', '絞り込みを開く'],
   'ui.filterClose': ['필터 접기', 'Hide filters', '絞り込みを閉じる'],
+  'ui.tabs': ['도구', 'Tools', 'ツール'],
+  'f.effects': ['스킬 효과 필터', 'Skill effect filters', 'スキル効果の絞り込み'],
   'ui.langGroup': ['표시 언어', 'Display language', '表示言語'],
   'ui.search': [
     '이름 · 별명 · 초성 검색 (예: ㄹㅍ, 스화, 흑염룡)',
@@ -1247,6 +1397,10 @@ const STR = {
   'f.release': ['출시일', 'Released', '実装日'],
   'f.releaseFrom': ['출시일 시작', 'Released from', '実装日 開始'],
   'f.releaseTo': ['출시일 종료', 'Released to', '実装日 終了'],
+  'f.toResults': [n => `결과 ${n}개 보기`, n => `Show ${n} results`, n => `結果${n}件を見る`],
+  'f.relSwapped': ['시작일이 종료일보다 늦어 두 날짜를 바꿔서 적용했습니다.', 'The start date is after the end date, so the two were applied in reverse.', '開始日が終了日より後のため、2つの日付を入れ替えて適用しました。'],
+  'f.drop': [x => `${x} 조건 빼기`, x => `Remove ${x}`, x => `${x}の条件を外す`],
+  'f.dropHint': ['아래 조건을 눌러 하나씩 빼 보세요.', 'Select a condition below to remove it.', '下の条件を押すと1つずつ外せます。'],
   'f.rerun': ['복각', 'Rerun', '復刻'],
   'f.rerunOnly': ['복각만', 'Reruns only', '復刻のみ'],
   'f.firstOnly': ['최초 픽업만', 'First run only', '初回のみ'],
@@ -1302,9 +1456,9 @@ const STR = {
   'msg.year': [y => `${y}년`, y => `${y}`, y => `${y}年`],
 
   'cnt.nikkes': [
-    (n, t) => `<b>${n}</b> / ${t}명`,
-    (n, t) => `<b>${n}</b> / ${t}`,
-    (n, t) => `<b>${n}</b> / ${t}体`,
+    (n, t, fav) => `<b>${n}</b> / ${t}줄 · 니케 ${n - fav}명${fav ? ` + 애장품 ${fav}명` : ''}`,
+    (n, t, fav) => `<b>${n}</b> / ${t} rows · ${n - fav} Nikkes${fav ? ` + ${fav} with Favorite Item` : ''}`,
+    (n, t, fav) => `<b>${n}</b> / ${t}行 · ニケ ${n - fav}体${fav ? ` + 宝もの ${fav}体` : ''}`,
   ],
   'cnt.banners': [
     (n, t) => `<b>${n}</b> / ${t}개 배너`,
@@ -1317,15 +1471,22 @@ const STR = {
     (a, b) => `ニケ <b>${a}</b> · PU <b>${b}</b>`,
   ],
 
+  'sheet.hits': [n => `조건에 맞는 스킬 효과 (${n})`, n => `Matching skill effects (${n})`, n => `条件に合うスキル効果 (${n})`],
+  'sheet.hitsNote': ['효과의 배율(%)은 이 자료에 없습니다. 게임의 스킬 설명에서 확인하세요.', 'Effect percentages are not in this data. Check the skill text in the game.', '効果の倍率(%)はこのデータにありません。ゲーム内のスキル説明で確認してください。'],
+  'ef.dur': [n => `${n}초`, n => `${n}s`, n => `${n}秒`],
+  'ef.durOn': ['계속 유지', 'stays active', '継続'],
+  'ef.stack': [n => `최대 ${n}중첩`, n => `up to ${n} stacks`, n => `最大${n}スタック`],
   'sheet.aliases': [n => `별명 (${n})`, n => `Nicknames (${n})`, n => `あだ名 (${n})`],
   'sheet.history': [n => `픽업 이력 (${n})`, n => `Banner history (${n})`, n => `ピックアップ履歴 (${n})`],
 
   'err.title': ['데이터를 불러오지 못했습니다.', 'Could not load the data.', 'データを読み込めませんでした。'],
   'err.hint': [
-    'data/*.json 이 레포에 올라가 있는지 확인하세요. 로컬에서 열었다면 <code>file://</code> 이 아니라 <code>python3 -m http.server</code> 로 띄워야 합니다.',
-    'Check that data/*.json exists in the repo. If opened locally, serve it with <code>python3 -m http.server</code> - <code>file://</code> will not work.',
-    'data/*.json がリポジトリにあるか確認してください。ローカルで開いた場合は <code>file://</code> ではなく <code>python3 -m http.server</code> で配信してください。',
+    '네트워크 연결을 확인한 뒤 다시 시도하세요. 계속되면 잠시 후 다시 열어 주세요. 이 브라우저에 저장된 자료는 그대로 있습니다.',
+    'Check your connection and try again. If it keeps failing, come back a little later. Data saved in this browser is untouched.',
+    '通信状態を確認してもう一度お試しください。続く場合は、時間をおいて開き直してください。このブラウザに保存した資料はそのままです。',
   ],
+  'err.retry': ['다시 시도', 'Try again', '再試行'],
+  'err.cause': ['오류 내용', 'Error details', 'エラー内容'],
 
   /* 통계 탭 (charts.js 에서 ctx.t 로 받아 쓴다) */
   'st.head': [
@@ -1345,11 +1506,6 @@ const STR = {
     '칸의 숫자는 해당 조합의 니케 수 · 줄 끝과 열 아래는 합계',
     'Each cell is the number of Nikkes in that combination · row and column ends are totals',
     'マスの数字はその組み合わせのニケ数 · 行末と列の下は合計',
-  ],
-  'st.elementNote': [
-    '막대 색은 검증된 팔레트이고, 아이콘은 게임 내 아이콘입니다. 둘 다 항상 속성 이름과 함께 표시됩니다.',
-    'Bar colors come from the validated palette; icons are the in-game ones. Both always sit beside the element name.',
-    'バーの色は検証済みパレット、アイコンはゲーム内のものです。どちらも常に属性名と一緒に表示されます。',
   ],
   'st.trend': ['출시 추이', 'Releases over time', '実装推移'],
   'st.trendHint': [
@@ -1457,6 +1613,7 @@ const STR = {
   'oc.targetAmmo': ['목표 장탄 수', 'Target magazine', '目標装弾数'],
   'oc.targetCharge': ['목표 차지 시간 감소', 'Target charge time cut', '目標チャージ時間短縮'],
   'oc.minLines': ['필요한 최소 줄 수', 'Fewest lines needed', '必要な最少本数'],
+  'oc.toResult': ['조합 보기', 'See combinations', '組み合わせを見る'],
   'oc.lowest': ['최저 수치', 'Lowest tiers', '最低段階'],
   'oc.lowestK': [k => `${k}줄 최저`, k => `Lowest with ${k}`, k => `${k}本の最低`],
   'oc.always': ['모든 조합에 포함', 'In every combination', '全組み合わせに含む'],
@@ -1531,6 +1688,9 @@ const ICON_DIR = {
   cube: 'cube',
 };
 
+/* 원본 크기의 비율 - 그림이 오기 전에 폭을 잡아 표와 칩이 움직이지 않게 한다. 없는 축은 정사각형 */
+const ICON_SIZE = { element: [147, 169], class: { attacker: [93, 102], defender: [78, 102] } };
+
 /* 테두리를 뺀 판(_wob)과 단순화한 판(_simple)이 작은 크기에서 훨씬 잘 읽힌다. */
 const ICON_VARIANT = { burst: '_simple', weapon_type: '_simple' };
 
@@ -1553,6 +1713,8 @@ export function iconEl(axis, code, opts = {}) {
   if (!src) return null;
   const img = document.createElement('img');
   img.className = 'ic' + (opts.cls ? ' ' + opts.cls : '');
+  const size = ICON_SIZE[axis];
+  [img.width, img.height] = Array.isArray(size) ? size : size?.[String(code).toLowerCase()] || [128, 128];
   img.dataset.axis = axis;   // 테마별 실루엣 보정을 CSS 에서 걸기 위한 훅
   img.src = src;
   img.alt = '';
@@ -1588,7 +1750,7 @@ const pickupsByRid = new Map();
 
 const state = {
   tab: 'calc',
-  lang: localStorage.getItem('lang') || 'ko',
+  lang: ['ko', 'en', 'ja'].find(x => x === readText('lang')) || 'ko',
   q: '',
   squad: '', overspec: false, relFrom: '', relTo: '',
   rerun: 'all', timeline: false,
@@ -1598,7 +1760,9 @@ const state = {
   sort: { key: 'release_date', dir: -1 },
   sel: Object.fromEntries([...Object.keys(AXES), ...Object.keys(PICKUP_AXES)].map(k => [k, new Set()])),
   /* 칩 필터를 펼쳐 둘지 - 탭마다 따로 기억한다. */
-  filtersOpen: { nikkes: true, pickups: false, stats: false },
+  filtersOpen: { nikkes: !matchMedia('(max-width: 700px)').matches, pickups: false, stats: false },
+  /* 스킬 효과 줄은 표를 한 화면 넘게 밀어내므로 접어 둔다 */
+  effectsOpen: false,
 };
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -1630,25 +1794,31 @@ async function loadFrom(base) {
   return { nikkes, pickups, taxonomy, meta };
 }
 
+let dataBase = LOCAL, indexJob = null, indexed = false;
+/* 키워드·효과 색인 - 니케 리스트를 처음 열 때 받는다. 없어도 나머지는 돌고, 해당 줄만 감춘다 */
+function loadIndex() {
+  const optional = f => fetch(dataBase + f, { cache: 'no-cache' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  return indexJob ||= Promise.all([optional('keywords.json'), optional('effects.json')]).then(([keywords, effects]) => {
+    Object.assign(D, { keywords, effects });
+    indexKeywords();
+    indexEffects();
+    buildEffects();
+    indexed = true;
+  });
+}
+
 async function load() {
-  let data, base = LOCAL;
+  let data;
   try {
     // 로컬 사본이 있으면 그쪽을 먼저 쓴다(개발 중 / 같은 레포 배치 대응)
-    const probe = await fetch(LOCAL + 'meta.json', { cache: 'no-cache' });
-    if (!probe.ok) throw 0;
     data = await loadFrom(LOCAL);
   } catch {
-    base = REMOTE;
+    dataBase = REMOTE;
     data = await loadFrom(REMOTE);
   }
   Object.assign(D, data);
-  // 키워드·효과 색인은 없어도 나머지는 돈다 - 해당 줄만 감춘다
-  const optional = f => fetch(base + f, { cache: 'no-cache' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
-  [D.keywords, D.effects] = await Promise.all([optional('keywords.json'), optional('effects.json')]);
-  indexKeywords();
-
+  D.rows = D.nikkes;
   D.nikkes.forEach(n => byRid.set(n.rid, n));
-  indexEffects();
   D.pickups.forEach(p => {
     if (!p.rid) return;
     if (!pickupsByRid.has(p.rid)) pickupsByRid.set(p.rid, []);
@@ -1792,7 +1962,7 @@ function indexEffects() {
   doc.effects.forEach((x, i) => EF.effect.set(x.name.ko, i));
   doc.targets.forEach((x, i) => EF.target.set(x.name.ko, i));
   doc.whens.forEach((x, i) => EF.when.set(x.name.ko, i));
-  const conv = rows => rows.map(([e, tg, w, s, b]) => ({ e, t: tg, w, s, b }));
+  const conv = rows => rows.map(([e, tg, w, s, b, how]) => ({ e, t: tg, w, s, b, how: how || {} }));
   for (const [rid, rows] of Object.entries(doc.nikkes)) EF.rows.set(rid, conv(rows));
   for (const [rid, rows] of Object.entries(doc.fav)) {
     EF.rows.set(rid + '+', conv(rows));
@@ -1831,8 +2001,39 @@ function effectMatch(n, extra) {
   });
 }
 
+/* 걸린 조건에 맞은 효과 항목. 글이 같은 항목은 하나만 남긴다. 조건이 없으면 빈 배열 */
+function effectHits(n) {
+  if (!D.effects || state.tab !== 'nikkes') return [];
+  const conds = [...state.ef].map(parseCond), d = D.effects;
+  if (!conds.length && !state.tg.size && !state.wh.size && !state.wo.size) return [];
+  const out = new Map();
+  for (const x of EF.rows.get(rowKey(n)) || []) {
+    if (!(conds.length ? conds.some(([e, tg]) => x.e === e && entryOk(x, tg)) : entryOk(x, null))) continue;
+    const slot = t({ s1: 'cp.skill1', s2: 'cp.skill2', burst: 'cp.skillB' }[x.s] || 'cp.skill1'), name = efName(d.effects[x.e]);
+    const more = [x.t != null && efName(d.targets[x.t]), x.w.map(w => efName(d.whens[w])).join(', '), x.how.dur && (typeof x.how.dur === 'number' ? t('ef.dur', x.how.dur) : t('ef.durOn')), x.how.stack && t('ef.stack', x.how.stack)].filter(Boolean).join(' · ');
+    out.set([slot, name, more].join('|'), { slot, name, more });
+  }
+  return [...out.values()];
+}
+function hitList(hits) {
+  const ul = el('ul', 'ef-hits');
+  for (const x of hits) {
+    const li = el('li');
+    li.append(el('b', null, x.slot), el('span', null, x.name), el('small', null, x.more));
+    ul.appendChild(li);
+  }
+  return ul;
+}
+
 /* ── 필터 ─────────────────────────────────────────────────────
    except 로 지정한 축은 건너뛴다 - 칩에 붙는 패싯 카운트 계산용. */
+/* 시작일과 종료일이 뒤바뀌었으면 바꿔서 적용한다 */
+const relSwapped = () => !!state.relFrom && !!state.relTo && state.relFrom > state.relTo;
+function inRange(n) {
+  if (!state.relFrom && !state.relTo) return true;
+  const [lo, hi] = relSwapped() ? [state.relTo, state.relFrom] : [state.relFrom, state.relTo];
+  return !!n?.release_date && !(lo && n.release_date < lo) && !(hi && n.release_date > hi);
+}
 function matchNikke(n, except) {
   for (const axis of Object.keys(AXES)) {
     if (axis === except) continue;
@@ -1841,8 +2042,7 @@ function matchNikke(n, except) {
   }
   if (state.squad && n.squad !== state.squad) return false;
   if (except !== '_overspec' && state.overspec && n.corporation_sub_type !== 'OVERSPEC') return false;
-  if (state.relFrom && (!n.release_date || n.release_date < state.relFrom)) return false;
-  if (state.relTo && (!n.release_date || n.release_date > state.relTo)) return false;
+  if (!inRange(n)) return false;
   const m = matcher();
   if (m && !hitsNikke(m, n)) return false;
   // 키워드·효과 줄은 니케 리스트 탭에만 있다 - 통계 탭에 보이지 않는 조건이 걸리면 안 된다
@@ -1868,8 +2068,7 @@ function matchPickup(p, except) {
   }
   if (state.squad && (!n || n.squad !== state.squad)) return false;
   if (except !== '_overspec' && state.overspec && p.corporation_sub_type !== 'OVERSPEC') return false;
-  if (state.relFrom && (!n || !n.release_date || n.release_date < state.relFrom)) return false;
-  if (state.relTo && (!n || !n.release_date || n.release_date > state.relTo)) return false;
+  if (!inRange(n)) return false;
 
   if (except !== 'status' && state.sel.status.size && !state.sel.status.has(statusOf(p))) return false;
   if (except !== 'availability' && state.sel.availability.size && !state.sel.availability.has(p.availability)) return false;
@@ -1888,7 +2087,8 @@ const filteredNikkes = (except) => (state.tab === 'nikkes' ? D.rows : D.nikkes).
 const filteredPickups = (except) => D.pickups.filter(p => matchPickup(p, except));
 
 /* ── URL 해시 동기화 ───────────────────────────────────────── */
-function writeHash() {
+/* 필터는 주소만 바꾸고, 탭을 옮길 때는 뒤로 가기로 돌아올 수 있게 방문 기록을 남긴다 (push) */
+function writeHash(push = false) {
   const p = new URLSearchParams();
   if (state.tab !== 'calc') p.set('tab', state.tab);
   for (const [k, v] of Object.entries(state.sel)) if (v.size) p.set(k, [...v].join(','));
@@ -1900,8 +2100,9 @@ function writeHash() {
   if (state.rerun !== 'all') p.set('rerun', state.rerun);
   for (const k of ['ef', 'tg', 'wh', 'wo']) if (state[k].size) p.set(k, [...state[k]].join(','));
   if (state.kwq) p.set('kwq', state.kwq);
+  if (state.timeline) p.set('view', 'timeline');
   const s = p.toString();
-  history.replaceState(null, '', s ? '#' + s : location.pathname + location.search);
+  history[push ? 'pushState' : 'replaceState'](push ? null : history.state, '', s ? '#' + s : location.pathname + location.search);
 }
 
 /* 없어진 탭(#tab=raw 같은 옛 북마크)으로 들어오면 패널이 없어 렌더가 깨진다 */
@@ -1913,9 +2114,10 @@ function readHash() {
   if (TABS.includes(tab)) state.tab = tab;
   /* 기본 탭이 니케 리스트였던 시절의 링크는 tab 없이 필터만 붙어 있다 (#element=Fire) */
   else if (!tab && [...p.keys()].length) state.tab = 'nikkes';
+  else state.tab = 'calc';
   for (const k of Object.keys(state.sel)) {
     const v = p.get(k);
-    if (v) state.sel[k] = new Set(v.split(','));
+    state.sel[k] = new Set(v ? v.split(',') : []);
   }
   state.q = p.get('q') || '';
   state.squad = p.get('squad') || '';
@@ -1925,6 +2127,8 @@ function readHash() {
   state.rerun = p.get('rerun') || 'all';
   for (const k of ['ef', 'tg', 'wh', 'wo']) state[k] = new Set(p.get(k) ? p.get(k).split(',') : []);
   state.kwq = p.get('kwq') || '';
+  state.timeline = p.get('view') === 'timeline';
+  if (effectFilters()) state.effectsOpen = true;
   // 필터가 걸린 링크로 들어왔으면 접힌 칸에 숨기지 않고 펼쳐서 보여준다
   if (activeFilters()) state.filtersOpen[state.tab] = true;
 }
@@ -2024,6 +2228,7 @@ function setChipCount(b, n) {
   else b.title = `${b.dataset.label} (${n})`;
 }
 
+const roveChips = () => $$('#chipfilters .chiprow, #pickupchips .chiprow').forEach(row => rove(row, '.chip'));
 function updateChipCounts() {
   for (const b of $$('#chipfilters .chip, #pickupchips .chip')) {
     const { axis, code } = b.dataset;
@@ -2210,6 +2415,8 @@ function updateEffectCounts() {
     pairs.appendChild(chip);
   }
   $('#efpairline').hidden = !pairs.children.length;
+  for (const row of $$('#efgroups .efchips')) rove(row, '.efchip');
+  rove($('#efgroups .kwheads'), '.kwhead');
 }
 
 /* ── 니케 표 ───────────────────────────────────────────────── */
@@ -2238,6 +2445,9 @@ function sortValue(n, key) {
   return n[key] ?? '';
 }
 
+/* 낭독 영역이라 내용이 바뀔 때만 다시 쓴다 */
+function setCount(html) { const c = $('#count'); if (c._html !== html) c.innerHTML = c._html = html; }
+
 function renderNikkes() {
   const rows = filteredNikkes().sort((a, b) => {
     const x = sortValue(a, state.sort.key), y = sortValue(b, state.sort.key);
@@ -2247,10 +2457,17 @@ function renderNikkes() {
   });
 
   const head = $('#nikkeHead');
+  const headAt = [...head.children].findIndex(x => x.contains(document.activeElement));
   head.textContent = '';
   for (const c of NIKKE_COLS) {
-    const th = el('th', c.cls || null, colLabel(c));
-    if (state.sort.key === c.key) th.appendChild(el('span', 'arrow', state.sort.dir > 0 ? ' ▲' : ' ▼'));
+    const on = state.sort.key === c.key;
+    const th = el('th', c.cls || null);
+    th.scope = 'col';
+    th.setAttribute('aria-sort', on ? (state.sort.dir > 0 ? 'ascending' : 'descending') : 'none');
+    const b = el('button', 'thbtn', colLabel(c));
+    b.type = 'button';
+    if (on) b.appendChild(el('span', 'arrow', state.sort.dir > 0 ? ' ▲' : ' ▼'));
+    th.appendChild(b);
     th.onclick = () => {
       state.sort = state.sort.key === c.key
         ? { key: c.key, dir: -state.sort.dir } : { key: c.key, dir: 1 };
@@ -2258,17 +2475,18 @@ function renderNikkes() {
     };
     head.appendChild(th);
   }
+  if (headAt >= 0) head.children[headAt].firstChild.focus({ preventScroll: true });
 
   const body = $('#nikkeBody');
   body.textContent = '';
   const frag = document.createDocumentFragment();
   for (const n of rows) {
-    const tr = el('tr');
+    const tr = el('tr', 'is-click');
     tr.onclick = () => openSheet(n);
 
     tr.appendChild(iconOnlyCell('rarity', n.rarity));
     const tdName = el('td', 'name');
-    tdName.appendChild(el('span', null, rowName(n)));
+    tdName.appendChild(nameBtn(rowName(n)));
     const mark = overspecMark(n.corporation_sub_type);
     if (mark) tdName.appendChild(mark);
     tr.appendChild(tdName);
@@ -2282,11 +2500,30 @@ function renderNikkes() {
     tr.appendChild(el('td', 'num', n.release_date || '-'));
     tr.appendChild(el('td', 'num', String(pickupsByRid.get(n.rid)?.length || 0)));
     frag.appendChild(tr);
+    /* 스킬 효과 조건이 걸려 있으면 어떤 스킬이 맞았는지 아래 줄에 적는다 */
+    const hits = effectHits(n);
+    if (hits.length) {
+      tr.classList.add('has-hits');
+      const sub = el('tr', 'is-click ef-row'), td = el('td');
+      sub.onclick = tr.onclick;
+      td.colSpan = NIKKE_COLS.length;
+      td.appendChild(hitList(hits));
+      sub.appendChild(td);
+      frag.appendChild(sub);
+    }
   }
   body.appendChild(frag);
 
-  $('#nikkeEmpty').hidden = rows.length > 0;
-  $('#count').innerHTML = t('cnt.nikkes', rows.length, D.rows.length);
+  paintEmpty($('#nikkeEmpty'), 'msg.emptyNikke', rows.length > 0);
+  setCount(t('cnt.nikkes', rows.length, D.rows.length, rows.filter(n => n.fav).length));
+}
+
+/* 줄 전체가 눌리는 표에서 키보드가 멈추는 자리 - 누르면 클릭이 줄로 올라간다 */
+function nameBtn(text) {
+  const b = el('button', 'rowbtn', text);
+  b.type = 'button';
+  b.setAttribute('aria-haspopup', 'dialog');
+  return b;
 }
 
 function iconCell(axis, code, opts) {
@@ -2327,9 +2564,12 @@ function statusTag(p) {
   return tag;
 }
 
+/* 폰에서는 이름을 첫 열로 옮겨 고정한다 (style.css #pickupTable) */
+const phone = matchMedia('(max-width: 700px)');
+const pickupOrder = ([no, period, status, name, ...rest]) => (phone.matches ? [name, status, period, no, ...rest] : [no, period, status, name, ...rest]);
 const PICKUP_COLS = [
-  { str: 'col.no', cls: 'num' }, { str: 'col.period' }, { axis: 'status' },
-  { str: 'col.name' }, { axis: 'corporation' }, { axis: 'burst', cls: 'ic-only' },
+  { str: 'col.no', cls: 'num' }, { str: 'col.period', cls: 'when' }, { axis: 'status' },
+  { str: 'col.name', cls: 'name' }, { axis: 'corporation' }, { axis: 'burst', cls: 'ic-only' },
   { axis: 'element' }, { axis: 'class' },
   { axis: 'availability' }, { axis: 'tag' }, { str: 'f.rerun' },
 ];
@@ -2339,23 +2579,24 @@ function renderPickups() {
 
   const head = $('#pickupHead');
   head.textContent = '';
-  PICKUP_COLS.forEach(c => head.appendChild(el('th', c.cls || null, colLabel(c))));
+  pickupOrder(PICKUP_COLS).forEach(c => head.appendChild(el('th', c.cls || null, colLabel(c))));
 
   const body = $('#pickupBody');
   body.textContent = '';
   const frag = document.createDocumentFragment();
   for (const p of rows) {
     const n = p.rid ? byRid.get(p.rid) : null;
-    const tr = el('tr');
+    const tr = el('tr', n ? 'is-click' : null);
     if (n) tr.onclick = () => openSheet(n);
-    else tr.style.cursor = 'default';
 
     tr.appendChild(el('td', 'num', String(p.no)));
-    tr.appendChild(el('td', null, fmtRange(p)));
+    const tdW = el('td', 'when');
+    tdW.append(el('span', null, fmtDate(p.start) + ' ~'), ' ', el('span', null, fmtDate(p.end)));
+    tr.appendChild(tdW);
     const tdS = el('td'); tdS.appendChild(statusTag(p)); tr.appendChild(tdS);
 
     const tdName = el('td', 'name');
-    tdName.appendChild(el('span', null, n ? nameOf(n) : p.name_ko));
+    tdName.appendChild(n ? nameBtn(nameOf(n)) : el('span', null, p.name_ko));
     if (!n) tdName.appendChild(el('span', 'sub', ' ' + t('msg.unlisted')));
     const pMark = overspecMark(p.corporation_sub_type);
     if (pMark) tdName.appendChild(pMark);
@@ -2375,6 +2616,7 @@ function renderPickups() {
 
     tr.appendChild(el('td', null, p.tag ? L('tag', p.tag) : '-'));
     tr.appendChild(el('td', null, p.rerun_of != null ? t('msg.rerunOf', p.rerun_of) : '-'));
+    tr.replaceChildren(...pickupOrder([...tr.children]));
     frag.appendChild(tr);
   }
   body.appendChild(frag);
@@ -2382,8 +2624,8 @@ function renderPickups() {
   renderTimeline(rows);
   $('#pickupTableWrap').hidden = state.timeline;
   $('#timeline').hidden = !state.timeline;
-  $('#pickupEmpty').hidden = rows.length > 0;
-  $('#count').innerHTML = t('cnt.banners', rows.length, D.pickups.length);
+  paintEmpty($('#pickupEmpty'), 'msg.emptyPickup', rows.length > 0);
+  setCount(t('cnt.banners', rows.length, D.pickups.length));
 }
 
 function renderTimeline(rows) {
@@ -2395,7 +2637,7 @@ function renderTimeline(rows) {
     if (y !== year) { year = y; tl.appendChild(el('div', 'tl-year', t('msg.year', y))); }
 
     const n = p.rid ? byRid.get(p.rid) : null;
-    const row = el('div', 'tl-row' + (statusOf(p) === 'ongoing' ? ' is-on' : ''));
+    const row = el('div', 'tl-row' + (statusOf(p) === 'ongoing' ? ' is-on' : '') + (n ? ' is-click' : ''));
     if (n) row.onclick = () => openSheet(n);
 
     row.appendChild(el('div', 'when', `${p.start.slice(5, 10)} ~ ${p.end.slice(5, 10)}`));
@@ -2404,7 +2646,7 @@ function renderTimeline(rows) {
       const ic = iconEl(axis, code);
       if (ic) who.appendChild(ic);
     }
-    who.appendChild(el('span', null, n ? nameOf(n) : p.name_ko));
+    who.appendChild(n ? nameBtn(nameOf(n)) : el('span', null, p.name_ko));
     const tlMark = overspecMark(p.corporation_sub_type);
     if (tlMark) who.appendChild(tlMark);
     if (p.availability === 'limited') who.appendChild(el('span', 'tag lim', L('availability', 'limited')));
@@ -2417,14 +2659,19 @@ function renderTimeline(rows) {
 }
 
 /* ── 상세 시트 ─────────────────────────────────────────────── */
+let sheetFrom = null;       // 닫으면 포커스가 돌아갈 자리
 function openSheet(n) {
   const c = $('#sheetContent');
   c.textContent = '';
   const h2 = el('h2', null, rowName(n));
+  h2.id = 'sheetTitle';
   const mark = overspecMark(n.corporation_sub_type);
   if (mark) { mark.classList.add('ic-lg'); h2.appendChild(mark); }
   c.appendChild(h2);
-  c.appendChild(el('p', 'aka', [n.name.ko, n.name.en, n.name.ja].filter(Boolean).join(' · ')));
+  c.appendChild(el('p', 'aka', [n.name.ko, n.name.en, n.name.ja].filter(x => x && x !== nameOf(n)).join(' · ')));
+
+  const hits = effectHits(n);
+  if (hits.length) c.append(el('h3', null, t('sheet.hits', hits.length)), hitList(hits), el('p', 'sub', t('sheet.hitsNote')));
 
   const dl = el('dl', 'kv');
   const put = (k, v) => {
@@ -2452,14 +2699,14 @@ function openSheet(n) {
   c.appendChild(dl);
 
   if (n.aliases?.length) {
-    c.appendChild(el('h4', null, t('sheet.aliases', n.aliases.length)));
+    c.appendChild(el('h3', null, t('sheet.aliases', n.aliases.length)));
     const box = el('div', 'aliases');
     for (const a of n.aliases) box.appendChild(el('span', 'alias', a));
     c.appendChild(box);
   }
 
   const hist = (pickupsByRid.get(n.rid) || []).slice().sort((a, b) => a._start - b._start || a.no - b.no);
-  c.appendChild(el('h4', null, t('sheet.history', hist.length)));
+  c.appendChild(el('h3', null, t('sheet.history', hist.length)));
   if (!hist.length) {
     c.appendChild(el('p', 'sub', t('msg.noPickup')));
   } else {
@@ -2478,33 +2725,88 @@ function openSheet(n) {
     c.appendChild(box);
   }
 
+  /* 뒤로 가기가 탭을 옮기지 않고 시트를 닫도록 방문 기록을 하나 남긴다 */
+  if ($('#sheet').hidden) { sheetFrom = document.activeElement; history.pushState({ sheet: true }, ''); }
   $('#sheet').hidden = false;
+  $('.sheet-body').scrollTop = 0;
+  $('.sheet-x').focus({ preventScroll: true });
 }
-const closeSheet = () => { $('#sheet').hidden = true; };
+let sheetBack = false;      // 시트를 닫으면서 스스로 뒤로 간다
+function closeSheet(back = true) {
+  if ($('#sheet').hidden) return;
+  $('#sheet').hidden = true;
+  if (back && history.state?.sheet) { sheetBack = true; history.back(); }
+  if (sheetFrom?.isConnected) sheetFrom.focus({ preventScroll: true });
+  sheetFrom = null;
+}
 
-/* 필터 오른쪽 칸(싱크로 상한). */
+/* 필터 아래 줄(싱크로 상한). */
 function syncCap(on) {
   const side = $('#synccap');
   side.hidden = !on;
-  $('.filters').classList.toggle('split', on);
   if (!on) return;
   import('./synccap.js').then(m => m.renderSyncCap(side, { t, lang: lang(), nikkes: D.nikkes }));
 }
 
+const effectFilters = () => state.ef.size + state.tg.size + state.wh.size + state.wo.size + (state.kwq ? 1 : 0);
+
 /* 접힌 채로도 무엇이 걸려 있는지는 알아야 하므로 단추에 개수를 붙인다. */
-function activeFilters() {
-  let n = Object.values(state.sel).reduce((s, v) => s + v.size, 0);
-  if (state.overspec) n++;
-  if (state.squad) n++;
-  if (state.relFrom) n++;
-  if (state.relTo) n++;
-  if (state.rerun !== 'all') n++;
-  if (state.tab === 'pickups') n -= state.sel.rarity.size;   // 픽업 탭에는 등급 필터가 없다
-  if (state.tab === 'nikkes') n += state.ef.size + state.tg.size + state.wh.size + state.wo.size + (state.kwq ? 1 : 0);
-  return n;
+const activeFilters = () => conditions().length;
+/* 이 탭에 걸린 조건마다 { label(), off() }. 자료를 받기 전에도 개수를 셀 수 있게 이름은 부를 때 만든다 */
+function conditions() {
+  const out = [], add = (label, off) => out.push({ label, off });
+  for (const [axis, set] of Object.entries(state.sel)) {
+    if (axis in PICKUP_AXES ? state.tab !== 'pickups' : axis === 'rarity' && state.tab === 'pickups') continue;
+    for (const code of set) add(() => chipLabel(axis, code), () => set.delete(code));
+  }
+  if (state.overspec) add(() => L('corporation_sub_type', 'OVERSPEC'), () => { state.overspec = false; });
+  if (state.squad) add(() => L('squad', state.squad), () => { state.squad = ''; });
+  if (state.relFrom) add(() => `${t('f.releaseFrom')} ${state.relFrom}`, () => { state.relFrom = ''; });
+  if (state.relTo) add(() => `${t('f.releaseTo')} ${state.relTo}`, () => { state.relTo = ''; });
+  if (state.rerun !== 'all' && state.tab === 'pickups') add(() => t(state.rerun === 'first' ? 'f.firstOnly' : 'f.rerunOnly'), () => { state.rerun = 'all'; });
+  if (state.tab === 'nikkes') {
+    const d = () => D.effects, named = (list, ko) => { const x = list.find(y => y.name.ko === ko); return x ? efName(x) : ko; };
+    for (const c of state.ef) {
+      add(() => { const [e, tg] = parseCond(c); return e == null ? c : tg == null ? efName(d().effects[e]) : t('f.efQuickItem', efName(d().targets[tg]), efName(d().effects[e])); },
+        () => state.ef.delete(c));
+    }
+    for (const [k, list] of [['tg', 'targets'], ['wh', 'whens'], ['wo', 'whos']]) {
+      for (const v of state[k]) add(() => named(d()?.[list] || [], v), () => state[k].delete(v));
+    }
+    if (state.kwq) add(() => `${t('f.keyword')} "${state.kwq}"`, () => { state.kwq = ''; });
+  }
+  return out;
+}
+/* 입력칸을 지금 조건에 맞춘다 */
+function syncInputs() {
+  for (const [id, k] of [['q', 'q'], ['kwq', 'kwq'], ['squad', 'squad'], ['relFrom', 'relFrom'], ['relTo', 'relTo'], ['rerun', 'rerun']]) $('#' + id).value = state[k];
+}
+/* 결과가 없을 때 - 걸린 조건을 하나씩 또는 한꺼번에 풀 수 있게 한다 */
+function paintEmpty(box, msg, hidden) {
+  box.hidden = hidden;
+  box.textContent = '';
+  if (hidden) return;
+  const list = conditions();
+  if (state.q) list.unshift({ label: () => `"${state.q}"`, off: () => { state.q = ''; } });
+  const redo = fn => () => { fn(); syncInputs(); render(); ($('#' + box.id + ' button') || $(`#panel-${state.tab} .rowbtn`))?.focus({ preventScroll: true }); };
+  const chips = el('div', 'empty-conds');
+  for (const c of list) {
+    const b = el('button', 'btn-reset', c.label());
+    b.type = 'button';
+    b.setAttribute('aria-label', t('f.drop', c.label()));
+    b.appendChild(el('span', null, '×'));
+    b.onclick = redo(c.off);
+    chips.appendChild(b);
+  }
+  const all = el('button', 'btn-reset', t('ui.reset'));
+  all.type = 'button';
+  all.onclick = redo(() => $('#reset').click());
+  box.append(el('p', null, t(msg) + (list.length ? ' ' + t('f.dropHint') : '')), chips, all);
 }
 
 function paintFold() {
+  $('#relNote').textContent = relSwapped() ? t('f.relSwapped') : '';
+  $('#toResults').textContent = t('f.toResults', state.tab === 'pickups' ? filteredPickups().length : filteredNikkes().length);
   const open = state.filtersOpen[state.tab] !== false;
   const n = activeFilters();
   $('#filterBody').hidden = !open;
@@ -2513,6 +2815,12 @@ function paintFold() {
   $('#chipfilters').hidden = !open && !chipsUp;
   $('#pickupchips').hidden = !chipsUp;
   $('.filters-main').classList.toggle('is-folded', !open && !chipsUp);
+  const efs = effectFilters(), efBtn = $('#effectToggle');
+  const hasEf = state.tab === 'nikkes' && !!(D.keywords || D.effects);
+  efBtn.hidden = !hasEf;
+  $('#kwfilters').hidden = !hasEf || !state.effectsOpen;
+  efBtn.setAttribute('aria-expanded', String(state.effectsOpen));
+  efBtn.textContent = t('f.effects') + (efs ? ` (${efs})` : '');
   const btn = $('#filterToggle');
   btn.setAttribute('aria-expanded', String(open));
   btn.textContent = open ? t('ui.filterClose')
@@ -2520,8 +2828,23 @@ function paintFold() {
 }
 
 /* ── 렌더 ─────────────────────────────────────────────────── */
+/* 도구 탭의 스크립트를 받지 못하면 그 자리에 원인과 다시 시도 단추를 둔다. 실패한 모듈은 새로고침해야 다시 받는다 */
+function openTool(id, job) {
+  job.catch(err => {
+    console.error(err);
+    $('#' + id).replaceChildren(loadError(t, err, () => location.reload()));
+  });
+}
+
+const paintTitle = () => { document.title = `${t('tab.' + state.tab)} - ${t('app.title')}`; };
+function paintTabs() {
+  paintTitle();
+  $$('.tabs button').forEach(b => {
+    if (b.dataset.tab === state.tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+}
 function render() {
-  $$('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === state.tab));
+  paintTabs();
   $('#panel-nikkes').hidden = state.tab !== 'nikkes';
   $('#panel-pickups').hidden = state.tab !== 'pickups';
   $('#panel-stats').hidden = state.tab !== 'stats';
@@ -2532,7 +2855,6 @@ function render() {
   $('#panel-intercept').hidden = state.tab !== 'intercept';
   $('#panel-olcombo').hidden = state.tab !== 'olcombo';
   $('#pickupfilters').hidden = state.tab !== 'pickups';
-  $('#kwfilters').hidden = state.tab !== 'nikkes' || !(D.keywords || D.effects);
   $('#tlwrap').hidden = state.tab !== 'pickups';
   /* 도구 탭들은 니케/픽업과 별개라서 위쪽 필터가 걸리지 않는다 */
   $('.filters').hidden = ['calc', 'arena', 'outpost', 'nipago', 'olcombo', 'intercept'].includes(state.tab);
@@ -2542,50 +2864,51 @@ function render() {
 
   if (state.tab === 'nipago') {
     writeHash();
-    import('./nipago.js').then(m => m.renderNipago($('#nipago'),
-      { t, L, lang: lang(), nikkes: D.nikkes, nikkeMatcher, iconEl, AXES }));
+    openTool('nipago', import('./nipago.js').then(m => m.renderNipago($('#nipago'),
+      { t, L, lang: lang(), nikkes: D.nikkes, nikkeMatcher, iconEl, AXES })));
     return;
   }
   if (state.tab === 'olcombo') {
     writeHash();
-    import('./olcombo.js').then(m => m.renderOlCombo($('#olcombo'), { t, L, lang: lang(), nikkes: D.nikkes, nameOf }));
+    openTool('olcombo', import('./olcombo.js').then(m => m.renderOlCombo($('#olcombo'), { t, L, lang: lang(), nikkes: D.nikkes, nameOf })));
     return;
   }
   if (state.tab === 'intercept') {
     writeHash();
-    import('./intercept.js').then(m => m.renderIntercept($('#intercept'), { t, L, lang: lang() }));
+    openTool('intercept', import('./intercept.js').then(m => m.renderIntercept($('#intercept'), { t, L, lang: lang() })));
     return;
   }
   if (state.tab === 'arena') {
     writeHash();
-    import('./arena.js').then(m => m.renderArena($('#arena'),
-      { t, L, lang: lang(), nikkes: D.nikkes, byRid, nameOf, iconEl, goTab }));
+    openTool('arena', import('./arena.js').then(m => m.renderArena($('#arena'),
+      { t, L, lang: lang(), nikkes: D.nikkes, byRid, nameOf, iconEl, goTab })));
     return;
   }
   if (state.tab === 'outpost') {
     writeHash();
-    import('./outpost.js').then(m => m.renderOutpost($('#outpost'), { t, L, lang: lang(), iconEl }));
+    openTool('outpost', import('./outpost.js').then(m => m.renderOutpost($('#outpost'), { t, L, lang: lang(), iconEl })));
     return;
   }
   if (state.tab === 'calc') {
     writeHash();
-    import('./calc.js').then(m => m.renderCalc($('#calc'),
+    openTool('calc', import('./calc.js').then(m => m.renderCalc($('#calc'),
       { t, L, lang: lang(), nikkes: D.nikkes, byRid, nameOf, iconEl, overspecMark, nikkeMatcher,
         // 계산기에서 오버로드 옵션을 니파고 탭으로 넘길 때 탭을 갈아 준다
-        goTab }));
+        goTab })));
     return;
   }
 
   updateChipCounts();
+  roveChips();
   if (state.tab === 'nikkes') updateEffectCounts();
 
   if (state.tab === 'nikkes') renderNikkes();
   else if (state.tab === 'pickups') renderPickups();
   else {
     const ns = filteredNikkes(), ps = filteredPickups();
-    $('#count').innerHTML = t('cnt.both', ns.length, ps.length);
+    setCount(t('cnt.both', ns.length, ps.length));
     renderStats($('#stats'), ns, ps,
-      { L, t, axisLabel, statusLabel, lang: lang(), statusOf, AXES, ELEMENT_COLOR, byRid, pickupsByRid, iconEl });
+      { L, t, axisLabel, statusLabel, lang: lang(), statusOf, AXES, ELEMENT_COLOR, byRid, pickupsByRid, iconEl, onReset: () => { $('#reset').click(); $('#reset').focus(); } });
   }
   writeHash();
 }
@@ -2593,14 +2916,71 @@ function render() {
 /* 탭 갈아 끼우기 - 탭 단추와, 탭끼리 자료를 넘기는 쪽(계산기 -> 니파고)이 같이 쓴다. */
 function goTab(tab) {
   if (!TABS.includes(tab)) return;
-  state.tab = tab;
+  if (tab !== state.tab) { state.tab = tab; writeHash(true); }
+  showTab();
+}
+function showTab() {
+  closeTip();
+  hideToast('roster');
+  hideToast('trial');
+  const wait = state.tab === 'nikkes' && !indexed;
+  $('#loading').hidden = !wait;
+  $('#app').hidden = wait;
+  if (wait) {
+    paintTabs();
+    loadIndex().then(() => { if (state.tab === 'nikkes') showTab(); });
+    return;
+  }
   buildChips();
   render();
+  /* 탭 줄이 가로로 스크롤되는 폭에서 지금 탭이 가려지지 않게 한다 */
+  const bar = $('.tabs'), b = $('.tabs [aria-current]');
+  bar.scrollLeft = b.offsetLeft - (bar.clientWidth - b.offsetWidth) / 2;
+  measure();
+}
+/* 탭 줄의 가려진 쪽을 흐리게 하고, 붙어 다니는 칸이 쓰는 상단바 높이를 알린다 */
+function measure() {
+  const bar = $('.tabs');
+  bar.classList.toggle('more-l', bar.scrollLeft > 4);
+  bar.classList.toggle('more-r', bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 4);
+  document.documentElement.style.setProperty('--top-h', `${$('.topbar').offsetHeight}px`);
 }
 
 /* ── 초기화 ───────────────────────────────────────────────── */
 function wire() {
   $$('.tabs button').forEach(b => b.onclick = () => goTab(b.dataset.tab));
+  $('.tabs').addEventListener('scroll', measure, { passive: true });
+  for (const id of ['#nikkeBody', '#pickupBody', '#timeline']) rowKeys($(id));
+  /* 목록 탭은 첫 줄로, 도구 탭은 제목으로 보낸다 */
+  $('#skip').onclick = () => {
+    const row = ['nikkes', 'pickups'].includes(state.tab) && $(`#panel-${state.tab} .rowbtn`), h = $(`#h-${state.tab}`);
+    h.tabIndex = -1;
+    (row || h).focus({ preventScroll: true });
+    $(`#panel-${state.tab}`).scrollIntoView({ block: 'start' });
+  };
+  addEventListener('resize', measure);
+
+  /* 저장하지 못한 내용이 있는 동안 위쪽에 알린다 */
+  let unsaved = null;
+  const paintUnsaved = () => { $('#unsaved').textContent = unsaved ? t('ui.unsaved_' + unsaved) : ''; };
+  onUnsaved(cause => {
+    if (cause === unsaved) return;
+    unsaved = cause;
+    paintUnsaved();
+    if (!cause) hideToast('unsaved');
+    /* 아래로 스크롤해 위쪽 안내가 보이지 않으면 알림 줄에도 띄운다 */
+    else if ($('#unsaved').getBoundingClientRect().bottom < $('.topbar').getBoundingClientRect().bottom) {
+      showToast(t('ui.unsaved_' + cause), { key: 'unsaved', close: t('ui.close') });
+    }
+  });
+  /* 다른 탭에서 계정 자료를 바꾸면 그 자료를 쓰는 탭을 다시 그린다. 계산기 탭은 roster.js 가 스스로 맞춘다 */
+  let account = readText('cp.roster');
+  onExternal('cp.roster', () => {
+    const now = readText('cp.roster');
+    if (now === account) return;
+    account = now;
+    if (['nipago', 'arena', 'outpost', 'intercept'].includes(state.tab)) render();
+  });
 
   let fillSquads;   // 스쿼드 옵션 재생성 (아래에서 채워짐)
 
@@ -2615,15 +2995,16 @@ function wire() {
   const paintLang = () => {
     $$('.langswitch button').forEach(x => x.classList.toggle('on', x.dataset.lang === state.lang));
     document.documentElement.lang = state.lang;
-    document.title = t('app.title');
+    paintTitle();
     paintStatic();
     $('#metaline').textContent = t('ui.meta', D.meta);
     paintTheme();
+    paintUnsaved();
     fillSquads?.();
   };
   $$('.langswitch button').forEach(b => b.onclick = () => {
     state.lang = b.dataset.lang;
-    localStorage.setItem('lang', state.lang);
+    writeText('lang', state.lang);
     paintLang();
     buildChips();
     buildEffects();
@@ -2641,7 +3022,7 @@ function wire() {
   $('#theme').onclick = () => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
     document.documentElement.dataset.theme = next;
-    localStorage.setItem('theme', next);
+    writeText('theme', next);
     paintTheme();
     // 차트는 토큰을 JS 로 읽어 그리므로 테마가 바뀌면 다시 그려야 한다
     if (state.tab === 'stats') render();
@@ -2684,25 +3065,48 @@ function wire() {
   $('#relTo').value = state.relTo;
   $('#relTo').onchange = e => { state.relTo = e.target.value; render(); };
   $('#rerun').value = state.rerun;
+  $('#tlview').checked = state.timeline;
   $('#rerun').onchange = e => { state.rerun = e.target.value; render(); };
+  phone.addEventListener('change', () => { if (state.tab === 'pickups') render(); });
   $('#tlview').onchange = e => { state.timeline = e.target.checked; render(); };
 
+  /* 뒤로·앞으로 - 주소에 적힌 탭과 필터로 되돌린다 */
+  addEventListener('popstate', () => {
+    if (sheetBack) { sheetBack = false; return; }
+    if (!$('#sheet').hidden) { closeSheet(false); return; }
+    readHash();
+    syncInputs();
+    $('#tlview').checked = state.timeline;
+    buildEffects();
+    showTab();
+  });
+
+  $('#effectToggle').onclick = () => { state.effectsOpen = !state.effectsOpen; paintFold(); };
   $('#filterToggle').onclick = () => {
     state.filtersOpen[state.tab] = state.filtersOpen[state.tab] === false;
     paintFold();
+  };
+
+  $('#toResults').onclick = () => {
+    state.filtersOpen[state.tab] = false;
+    paintFold();
+    const h = $(`#h-${state.tab}`);
+    h.tabIndex = -1;
+    h.focus({ preventScroll: true });
+    $(`#panel-${state.tab}`).scrollIntoView({ block: 'start' });
   };
 
   $('#reset').onclick = () => {
     Object.keys(state.sel).forEach(k => state.sel[k].clear());
     ['ef', 'tg', 'wh', 'wo'].forEach(k => state[k].clear());
     Object.assign(state, { q: '', squad: '', overspec: false, relFrom: '', relTo: '', rerun: 'all', kwq: '' });
-    $('#q').value = ''; $('#kwq').value = ''; sq.value = '';
-    $('#relFrom').value = ''; $('#relTo').value = ''; $('#rerun').value = 'all';
+    syncInputs();
     render();
   };
 
-  $$('[data-close]').forEach(n => n.onclick = closeSheet);
+  $$('[data-close]').forEach(n => { n.onclick = () => closeSheet(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+  $('.sheet-body').addEventListener('keydown', e => trapTab(e.currentTarget, e));
 }
 
 (async function main() {
@@ -2712,15 +3116,11 @@ function wire() {
   } catch (err) {
     $('#loading').hidden = true;
     const box = $('#error');
-    box.hidden = false;
-    box.innerHTML = `<strong>${t('err.title')}</strong><br>`
-      + `<code>${String(err.message || err)}</code><br><br>${t('err.hint')}`;
+    /* 이때는 아직 언어를 화면에 적용하기 전이다 */
+    document.documentElement.lang = state.lang;
+    box.replaceWith(loadError(t, err, () => location.reload()));
     return;
   }
-  $('#loading').hidden = true;
-  $('#app').hidden = false;
   wire();
-  buildChips();
-  buildEffects();
-  render();
+  showTab();
 })();

@@ -2,6 +2,10 @@
    하루 게임 수 G = 3·4·5(풀버스트 이벤트 날 6·8·10). 크라켄은 모듈 박스(P_box, 1/2/3개 p₁/p₂/p₃)를 G번 합성곱하고, 그 밖의 보스는 B(G, P_eq) 다.
    모듈피스는 확정 획득이라 100개당 모듈 1개만큼 분포를 민다. 모든 표는 두 시대와 차이(Δ)를 나란히 보여 준다. */
 
+import { currentRoster } from './roster.js';
+import { keepFocus, loadError } from './ui.js';
+import { readText, writeText } from './store.js';
+
 const STORE = 'intercept.input';
 const NEED = ['module_settings_pre35', 'module_settings'];
 
@@ -132,6 +136,7 @@ const series = d => (S.view === 'cum' ? tail(d.pmf) : d.pmf);
 const defaults = () => ({
   mode: 'module',      // module = 크라켄(모듈) / equip = 그 외 보스(기업장비)
   fb: false,           // 풀버스트 이벤트 적용일인지
+  boostSet: false,     // 싱크로 부스트를 직접 골랐는지 - 고르기 전에는 계정의 싱크로 레벨을 따른다
   boost: 0,            // 싱크로 부스트로 늘어난 요격 횟수 (0 ~ SYNC_BOOST.length)
   step: 9,
   view: 'pmf',         // pmf = P(X=k) / cum = P(X≥k)
@@ -140,12 +145,13 @@ const defaults = () => ({
 
 function load() {
   try {
-    const v = JSON.parse(localStorage.getItem(STORE));
+    const v = JSON.parse(readText(STORE));
     if (v && typeof v === 'object') {
       const d = defaults();
       return {
         mode: v.mode === 'equip' ? 'equip' : 'module',
         fb: !!v.fb,
+        boostSet: v.boostSet === true,
         boost: Math.min(SYNC_BOOST.length, Math.max(0, Math.trunc(Number(v.boost)) || 0)),
         step: Math.min(9, Math.max(1, Number(v.step) || d.step)),
         view: v.view === 'cum' ? 'cum' : 'pmf',
@@ -155,7 +161,12 @@ function load() {
   } catch { /* 저장값이 깨졌으면 기본값 */ }
   return defaults();
 }
-const save = () => localStorage.setItem(STORE, JSON.stringify(S));
+/* 불러온 계정의 싱크로 레벨로 정해지는 부스트 단계. 계정 자료가 없으면 null */
+function accountBoost() {
+  const lv = currentRoster()?.account?.synchro_level;
+  return lv ? { lv, boost: SYNC_BOOST.filter(x => lv >= x).length } : null;
+}
+const save = () => writeText(STORE, JSON.stringify(S));
 
 /* ── 폼 ───────────────────────────────────────────────────── */
 function seg(options, value, onPick) {
@@ -203,7 +214,9 @@ function renderForm(root) {
     ...SYNC_BOOST.map((lv, i) => ({
       value: i + 1, label: t('ic.syncAt', lv), title: t('ic.syncAtFull', lv, i + 1),
     })),
-  ], S.boost, v => set({ boost: v }))));
+  ], S.boost, v => set({ boost: v, boostSet: true }))));
+  const acc = accountBoost();
+  if (acc && acc.boost === S.boost) cond.appendChild(el('p', 'op-note op-fromAcct', t('ic.syncFrom', acc.lv)));
   cond.appendChild(subfield(t('ic.step'), seg(
     D.post.map(r => ({ value: r.step, label: String(r.step) })),
     S.step, v => set({ step: v }))));
@@ -235,32 +248,34 @@ function renderForm(root) {
 }
 
 /* ── 비교 요약 ────────────────────────────────────────────── */
-/* neutral=true 는 '늘어난 게 좋은 것'이 아닌 값(표준편차)용 - 부호만 남기고 좋음/나쁨 색은 쓰지 않는다. */
-function cmpCard(label, before, after, digits, neutral) {
-  const c = el('div', 'ic-cmp');
-  c.appendChild(el('div', 'ic-cmpLbl', label));
-
-  c.appendChild(el('div', 'ic-cmpNum', dec(after, digits)));
-
-  const max = Math.max(before, after, 1e-9);
-  const bars = el('div', 'ic-cmpBars');
-  for (const [cls, v] of [['pre', before], ['post', after]]) {
-    const track = el('div', 'ic-cmpTrack');
-    const fill = el('div', 'ic-cmpFill ic-' + cls);
-    fill.style.width = (v / max * 100) + '%';
-    track.appendChild(fill);
-    bars.appendChild(track);
-  }
-  c.appendChild(bars);
-
+/* 표 한 줄 - 이전 · 이후 · 변화. neutral=true 는 늘어난 게 좋은 것이 아닌 값(표준편차)용이라 좋음/나쁨 색을 쓰지 않는다. */
+function cmpRow(label, before, after, digits, neutral) {
   const d = after - before;
   const tone = neutral ? 'ic-flat' : d > 1e-12 ? 'ic-up' : d < -1e-12 ? 'ic-dn' : 'ic-flat';
-  const foot = el('div', 'ic-cmpFoot');
-  foot.appendChild(el('span', 'ic-cmpPre', t('ic.wasValue', dec(before, digits))));
-  foot.appendChild(el('span', 'ic-delta ' + tone,
-    signed(d, digits) + (before > 0 ? ` (${signed((after / before - 1) * 100, 1)}%)` : '')));
-  c.appendChild(foot);
-  return c;
+  const tr = el('tr');
+  const diff = el('td', 'num ic-delta ' + tone, signed(d, digits));
+  if (before > 0) diff.append(' ', el('span', null, `(${signed((after / before - 1) * 100, 1)}%)`));
+  tr.append(el('td', null, label), el('td', 'num', dec(before, digits)), el('td', 'num ic-em', dec(after, digits)), diff);
+  return tr;
+}
+
+/* 항목 · 이전 · 이후 · 변화 머리글 */
+function cmpHead() {
+  const thead = el('thead'), hr = el('tr');
+  hr.append(el('th', null, t('ic.item')), el('th', 'num', t('ic.pre')), el('th', 'num', t('ic.post')), el('th', 'num', t('ic.delta')));
+  thead.appendChild(hr);
+  return thead;
+}
+
+/* 오늘 얼마나 나오는지 - 지금 조건의 하루 기대값을 맨 앞에 크게 둔다 */
+function renderToday(b) {
+  const mod = S.mode === 'module';
+  const card = el('div', 'op-hero');
+  card.appendChild(el('div', 'op-heroLbl', t(mod ? 'ic.todayModule' : 'ic.todayEquip')));
+  card.appendChild(el('div', 'op-heroNum ic-todayNum', dec(mod ? b.box.mean + b.pieces.done : b.mean, 2)));
+  card.appendChild(el('p', 'op-note', mod ? t('ic.todayModuleSub', S.step, games(), dec(b.box.mean, 2), b.pieces.done)
+    : t('ic.todayEquipSub', S.step, games(), dec(b.mean * 30, 1))));
+  return card;
 }
 
 function renderSummary(a, b) {
@@ -269,21 +284,22 @@ function renderSummary(a, b) {
   card.appendChild(el('p', 'op-note', t(
     S.mode === 'module' ? 'ic.summaryModule' : 'ic.summaryEquip', S.step, games())));
 
-  const grid = el('div', 'ic-cmpgrid');
-  grid.appendChild(cmpCard(t('ic.mean'), a.mean, b.mean, 3));
-  grid.appendChild(cmpCard(t('ic.sd'), a.sd, b.sd, 3, true));
+  const tbl = el('table', 'grid ic-cmpTbl'), grid = el('tbody');
+  tbl.append(cmpHead(), grid);
+  grid.appendChild(cmpRow(t('ic.mean'), a.mean, b.mean, 3));
+  grid.appendChild(cmpRow(t('ic.sd'), a.sd, b.sd, 3, true));
   if (S.mode === 'module') {
-    grid.appendChild(cmpCard(t('ic.piecesTotal'), a.pieces.total, b.pieces.total, 0));
-    /* 피스 확정분을 이미 분포에 넣었으면 기대값 카드와 같은 값이라 빼둔다 */
+    grid.appendChild(cmpRow(t('ic.piecesTotal'), a.pieces.total, b.pieces.total, 0));
+    /* 피스 확정분을 이미 분포에 넣었으면 기대값 줄과 같은 값이라 빼둔다 */
     if (!S.pieces) {
-      grid.appendChild(cmpCard(t('ic.totalModules'),
+      grid.appendChild(cmpRow(t('ic.totalModules'),
         a.box.mean + a.pieces.done, b.box.mean + b.pieces.done, 3));
     }
   } else {
-    grid.appendChild(cmpCard(t('ic.eachKind'), a.each, b.each, 4));
-    grid.appendChild(cmpCard(t('ic.perMonth'), a.mean * 30, b.mean * 30, 1));
+    grid.appendChild(cmpRow(t('ic.eachKind'), a.each, b.each, 4));
+    grid.appendChild(cmpRow(t('ic.perMonth'), a.mean * 30, b.mean * 30, 1));
   }
-  card.appendChild(grid);
+  card.appendChild(scrollBox(tbl));
 
   if (S.mode === 'module') {
     card.appendChild(el('p', 'op-note', t('ic.piecesNote',
@@ -310,13 +326,8 @@ function renderParams(a, b) {
   card.appendChild(el('h3', null, t('ic.params', S.step)));
   card.appendChild(el('p', 'op-note', t('ic.paramsHint')));
 
-  const tbl = el('table', 'grid');
-  const thead = el('thead'), hr = el('tr');
-  hr.appendChild(el('th', null, t('ic.item')));
-  hr.appendChild(el('th', 'num', t('ic.pre')));
-  hr.appendChild(el('th', 'num', t('ic.post')));
-  hr.appendChild(el('th', 'num', t('ic.delta')));
-  thead.appendChild(hr); tbl.appendChild(thead);
+  const tbl = el('table', 'grid ic-cmpTbl');
+  tbl.appendChild(cmpHead());
 
   const body = el('tbody');
   for (const [key, lab, digits, isMod] of PARAMS) {
@@ -396,7 +407,7 @@ function renderDist(a, b) {
   for (let k = 0; k <= last; k++) {
     const before = at(A, k), after = at(B, k), d = after - before;
     const tr = el('tr');
-    tr.appendChild(el('td', 'num ic-em', String(k)));
+    tr.appendChild(el('td', 'num', String(k)));
     tr.appendChild(barCell(before, after, max));
     tr.appendChild(el('td', 'num', pct(before)));
     tr.appendChild(el('td', 'num ic-em', pct(after)));
@@ -439,8 +450,11 @@ function renderSteps(root) {
   for (const r of rows) {
     const before = r.a.mean, after = r.b.mean, d = after - before;
     const tr = el('tr', r.step === S.step ? 'ic-cur' : null);
-    const td = el('td', 'num ic-em ic-steplink', String(r.step));
-    td.onclick = () => { S.step = r.step; save(); paint(root); };
+    const td = el('td', 'num');
+    const go = el('button', 'rowbtn ic-steplink', String(r.step));
+    go.type = 'button';
+    td.appendChild(go);
+    go.onclick = () => { S.step = r.step; save(); paint(root); };
     tr.appendChild(td);
     tr.appendChild(barCell(before, after, max));
     tr.appendChild(el('td', 'num', dec(before)));
@@ -457,6 +471,9 @@ function renderSteps(root) {
 
 /* ── 조립 ─────────────────────────────────────────────────── */
 function paint(root) {
+  keepFocus(root, () => draw(root));
+}
+function draw(root) {
   root.textContent = '';
   const a = derive('pre', S.step), b = derive('post', S.step);
 
@@ -464,6 +481,7 @@ function paint(root) {
   wrap.appendChild(renderForm(root));
 
   const out = el('div', 'op-out');
+  out.appendChild(renderToday(b));
   out.appendChild(renderSummary(a, b));
   out.appendChild(renderParams(a, b));
   out.appendChild(renderDist(a, b));
@@ -483,10 +501,12 @@ export async function renderIntercept(root, context) {
       await loadAll();
     } catch (err) {
       root.textContent = '';
-      root.appendChild(el('p', 'notice notice-error', String(err.message || err)));
+      root.appendChild(loadError(t, err, () => renderIntercept(root, ctx)));
       return;
     }
     S = load();
   }
+  const acc = accountBoost();
+  if (acc && !S.boostSet) S.boost = acc.boost;
   paint(root);
 }

@@ -3,6 +3,8 @@
 
 import { effValue } from './nipago/effective.js';
 import { optionLabel } from './cp.js';
+import { keepFocus, loadError } from './ui.js';
+import { readText, writeText } from './store.js';
 
 const STORE = 'olcombo.input';
 const MAX_LV = 15;
@@ -179,7 +181,7 @@ const defaults = () => ({
 function load() {
   const d = defaults();
   try {
-    const v = JSON.parse(localStorage.getItem(STORE));
+    const v = JSON.parse(readText(STORE));
     if (v && typeof v === 'object') {
       if (v.mode in MODES) d.mode = v.mode;
       for (const m of Object.keys(MODES)) {
@@ -195,7 +197,7 @@ function load() {
   if (d.coll.lv == null) d.coll.lv = collOptions().length - 1;
   return d;
 }
-const save = () => { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch { /* 저장 불가 환경 */ } };
+const save = () => writeText(STORE, JSON.stringify(S));
 
 /* ── 폼 ───────────────────────────────────────────────────── */
 function card(title, ...kids) {
@@ -361,6 +363,9 @@ function comboLine(mode, ls) {
 function renderCombo(mode, g, vm, add) {
   const M = MODES[mode], v = S.v[mode], list = vm.get(v), cfg = M.cfg(g);
   const c = el('div', 'op-group oc-result');
+  c.tabIndex = 0;
+  c.setAttribute('role', 'region');
+  c.setAttribute('aria-label', M.big(v));
 
   const head = el('div', 'oc-head');
   head.appendChild(el('span', 'oc-big', M.big(v)));
@@ -410,6 +415,17 @@ function renderCombo(mode, g, vm, add) {
   return c;
 }
 
+/* 한 단 배치에서 화면 아래에 붙어 다니는 결과 요약. 자리에 닿으면 결과 카드 위에 놓인다 */
+function renderDock(mode, vm, result) {
+  const box = el('div', 'oc-dock'), txt = el('span', 'oc-dockTxt'), v = S.v[mode];
+  txt.append(el('b', null, MODES[mode].big(v)), `${t('oc.lowest')} `, comboLine(mode, vm.get(v).slice().sort(low)[0]));
+  const go = el('button', 'cp-simBtn', t('oc.toResult'));
+  go.type = 'button';
+  go.onclick = () => { result.scrollIntoView({ block: 'start' }); result.focus({ preventScroll: true }); };
+  box.append(txt, go);
+  return box;
+}
+
 function renderNotes(mode) {
   const ul = el('ul', 'oc-notes');
   for (const k of mode === 'ammo' ? ['oc.noteLines', 'oc.noteAmmo', 'oc.noteAmmoColl'] : ['oc.noteLines', 'oc.noteCharge', 'oc.noteChargeTime'])
@@ -418,6 +434,9 @@ function renderNotes(mode) {
 }
 
 function paint(root) {
+  keepFocus(root, () => draw(root));
+}
+function draw(root) {
   root.textContent = '';
   const mode = S.mode;
   const groups = D.groups[mode];
@@ -426,9 +445,10 @@ function paint(root) {
   if (!map.has(S.v[mode])) S.v[mode] = map.keys().next().value;
 
   const wrap = el('div', 'oc-wrap');
-  wrap.appendChild(el('p', 'op-note', t(mode === 'ammo' ? 'oc.leadAmmo' : 'oc.leadCharge')));
-  wrap.append(renderConditions(root, mode, g), renderGroups(root, mode, g),
-    renderTargets(root, mode, map), renderCombo(mode, g, map, add), renderNotes(mode));
+  const pick = el('div', 'oc-pickCol'), side = el('div', 'oc-side'), result = renderCombo(mode, g, map, add);
+  pick.append(renderConditions(root, mode, g), renderGroups(root, mode, g), renderTargets(root, mode, map));
+  side.appendChild(result);
+  wrap.append(el('p', 'op-note', t(mode === 'ammo' ? 'oc.leadAmmo' : 'oc.leadCharge')), pick, renderDock(mode, map, result), side, renderNotes(mode));
   root.appendChild(wrap);
 }
 
@@ -442,7 +462,7 @@ export async function renderOlCombo(root, context) {
       await loadAll();
     } catch (err) {
       root.textContent = '';
-      root.appendChild(el('p', 'notice notice-error', String(err.message || err)));
+      root.appendChild(loadError(t, err, () => renderOlCombo(root, ctx)));
       return;
     }
     S = load();

@@ -1,5 +1,7 @@
-/* 일자별 싱크로 레벨 상한치 - 니케 리스트 탭 필터 오른쪽 카드.
+/* 일자별 싱크로 레벨 상한치 - 니케 리스트 탭 필터 아래 줄. 합계만 보이고 계산 내역은 펼쳐서 본다.
      상한 = 니케 최대 레벨 + Σ등급 N(등급, 날짜) × (1 + 돌파(등급) × 배수), N 은 그 날짜까지 출시된 해당 등급 니케 수. */
+
+import { readText, writeText } from './store.js';
 
 /* 게임 상수 - 돌파 1단계가 상한에 더해 주는 값. */
 const STEP = 1.334;
@@ -8,6 +10,7 @@ const BASE = 200;
 /* [등급, 최대 돌파 단계] - 고정값이다. */
 const RARITIES = [['SSR', 3], ['SR', 2], ['R', 0]];
 const STORE = 'synccap.date';
+let open = false;
 
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
@@ -39,15 +42,25 @@ function counts(nikkes, date) {
 
 export function renderSyncCap(root, ctx) {
   const { t, nikkes } = ctx;
-  let date = localStorage.getItem(STORE) || today();
+  let date = readText(STORE) || today();
 
   const paint = () => {
+    const back = ['input', 'button'].find(x => document.activeElement === root.querySelector(x));
     root.textContent = '';
     const { c, unknown } = counts(nikkes, date);
     const rows = RARITIES.map(([r, br]) => ({ r, br, n: c[r], add: c[r] * (1 + br * STEP) }));
     const total = BASE + rows.reduce((s, x) => s + x.add, 0);
 
-    root.appendChild(el('h3', 'sc-title', t('sc.title')));
+    const bar = el('div', 'sc-bar'), body0 = el('div', 'sc-body');
+    bar.appendChild(el('h2', 'sc-title', t('sc.title')));
+    const more = el('button', 'btn-reset sc-more', t('sc.show'));
+    more.type = 'button';
+    more.setAttribute('aria-expanded', String(open));
+    more.setAttribute('aria-controls', 'sc-body');
+    more.onclick = () => { open = !open; paint(); };
+    bar.appendChild(more);
+    body0.id = 'sc-body';
+    body0.hidden = !open;
 
     const dateRow = el('label', 'field sc-date');
     dateRow.appendChild(el('span', null, t('sc.date')));
@@ -56,11 +69,15 @@ export function renderSyncCap(root, ctx) {
     di.value = date;
     di.onchange = () => {
       date = di.value || today();
-      localStorage.setItem(STORE, date);
+      writeText(STORE, date);
       paint();
     };
     dateRow.appendChild(di);
-    root.appendChild(dateRow);
+    bar.appendChild(dateRow);
+    const sumBox = el('span', 'sc-sum', t('sc.total') + ' ');
+    sumBox.appendChild(el('b', null, dec(total)));
+    bar.appendChild(sumBox);
+    root.append(bar, body0);
 
     /* 등급 3행 + 소계 + 최대 레벨 + 합계. */
     const tbl = el('table', 'sc-tbl');
@@ -110,12 +127,12 @@ export function renderSyncCap(root, ctx) {
     tfoot.appendChild(sum);
 
     tbl.appendChild(tfoot);
-    root.appendChild(tbl);
+    body0.appendChild(tbl);
 
-    /* 검색 카드와 높이를 맞추면 아래가 남는다. */
     const note = el('p', 'sc-note', t('sc.how', BASE, STEP));
     if (unknown) note.textContent += ' ' + t('sc.unknown', unknown);
-    root.appendChild(note);
+    body0.appendChild(note);
+    if (back) root.querySelector(back).focus({ preventScroll: true });
   };
 
   paint();

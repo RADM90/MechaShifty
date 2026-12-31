@@ -2,6 +2,8 @@
  * 분포 막대는 한 가지 색(--series-1), 교차표는 파랑 순차 램프(어두움=적음 → 밝음=많음)를 쓴다.
  * 속성만 게임 색을 쓰고, 색만으로 구분되지 않게 속성 이름을 항상 같이 찍는다. */
 
+import { readText, writeText } from './store.js';
+
 const NS = 'http://www.w3.org/2000/svg';
 
 /* 아이콘 팩토리와 번역기는 renderStats 의 ctx 로 넘겨받는다 (app.js 와 순환 import 회피) */
@@ -73,6 +75,7 @@ function card(title, hint, wide) {
 
 /* ── 가로 막대 (직접 라벨) ─────────────────────────────────── */
 function barList(items, total, colorOf, iconAxis) {
+  if (!items.length) return el('p', 'hint', t('st.empty'));
   const box = el('div', 'bars');
   const max = Math.max(1, ...items.map(i => i.value));
   for (const it of items) {
@@ -248,8 +251,8 @@ function columnChart(points, fmtTip, avail) {
 const TREND_STORE = 'stats.trendPeriod';
 const PERIODS = { month: 1, quarter: 3, half: 6, year: 12 };
 let trendPeriod = (() => {
-  try { const v = localStorage.getItem(TREND_STORE); if (v in PERIODS) return v; } catch { /* 무시 */ }
-  return 'quarter';
+  const v = readText(TREND_STORE);
+  return v in PERIODS ? v : 'quarter';
 })();
 
 /* 서비스 시작일에 같이 풀린 니케 - 출시 추이에 넣으면 첫 칸 하나가 나머지를 눌러 버린다. */
@@ -296,6 +299,16 @@ export function renderStats(root, nikkes, pickups, ctx) {
 
   root.appendChild(el('p', 'stats-head', t('st.head', nikkes.length, pickups.length)));
 
+  if (!nikkes.length && !pickups.length) {
+    const box = el('div', 'card st-none');
+    const b = el('button', 'btn-reset', t('ui.reset'));
+    b.type = 'button';
+    b.onclick = ctx.onReset;
+    box.append(el('p', null, t('st.empty')), b);
+    root.appendChild(box);
+    return;
+  }
+
   const cards = el('div', 'cards');
   root.appendChild(cards);
 
@@ -319,12 +332,6 @@ export function renderStats(root, nikkes, pickups, ctx) {
     const c = card(title, t('st.basis', nikkes.length));
     c.appendChild(barList(items, nikkes.length,
       axis === 'element' ? (it => ELEMENT_COLOR[it.key]) : null, axis));
-    if (axis === 'element') {
-      c.appendChild(Object.assign(el('p', 'hint'), {
-        textContent: t('st.elementNote'),
-        style: 'margin:10px 0 0',
-      }));
-    }
     cards.appendChild(c);
   }
 
@@ -381,8 +388,9 @@ export function renderStats(root, nikkes, pickups, ctx) {
           b.onclick = () => {
             if (k === trendPeriod) return;
             trendPeriod = k;
-            try { localStorage.setItem(TREND_STORE, k); } catch { /* 무시 */ }
+            writeText(TREND_STORE, k);
             paintSeg();
+            seg.querySelector('.on').focus({ preventScroll: true });
             draw(true);
             box.scrollLeft = 0;
           };

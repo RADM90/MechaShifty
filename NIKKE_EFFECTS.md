@@ -740,7 +740,7 @@
 
 ### 공격 방식
 
-> en: Attack type · ja: 攻撃タイプ
+> en: Attack type · ja: 攻撃タイプ · 줄임: 공격 자체 / The attack itself / 攻撃そのもの
 
 # 4. 누가
 

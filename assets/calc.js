@@ -5,6 +5,9 @@ import { buildTables, compute, optionLabel, optionFullLabel, tierLabel,
   K, SLOTS, olRows, olTotals, olPct, olLevelCls } from './cp.js';
 import { renderImport, OPTION_ALIAS, CHIP_AXES, badge, gradeBadge, collBadge, bondBadge,
   cubeBadge, rosterCubes } from './roster.js';
+import { fold, openTip as openTipRaw, closeTip, loadError, showToast, hideToast } from './ui.js';
+import { readText, writeText, dropText } from './store.js';
+import { withValue, changedKeys, trialBar, trialPanel, signed } from './trial.js';
 
 const NEED = ['syncro_stat', 'attraction_stat', 'attraction_grade', 'equip_stat',
   'equip_option', 'cube_stat', 'collection_stat', 'collection_bonus', 'cp_penalty'];
@@ -13,7 +16,7 @@ const STORE = 'cp.input';
 /* 레벨이 고정되는 컨텐츠는 40(협동 작전)과 400(솔로 레이드·챔피언 아레나) 두 가지뿐이라 그 두 레벨의 전투력만 보여준다. */
 const ADJ_LEVELS = [40, 400];
 
-let ctx = null, T = null, rules = null, cubes = null, base = './data/';
+let ctx = null, T = null, rules = null, cubes = null, chips = null, base = './data/';
 let input = null;
 
 const el = (tag, cls, text) => {
@@ -23,6 +26,7 @@ const el = (tag, cls, text) => {
   return n;
 };
 const t = (k, ...a) => ctx.t(k, ...a);
+const openTip = (anchor, title, body) => openTipRaw(anchor, title, body, t('cp.close'));
 const fmt = v => v == null ? '-' : Math.round(v).toLocaleString();
 
 /* data/cubes.json 의 약칭·효과는 우리가 붙인 문구다. 언어에 없는 항목은 en, 그다음 ko 로 떨어진다. */
@@ -50,14 +54,17 @@ async function loadAll() {
   try { base = await probe('./data/'); }
   catch { base = await probe('https://raw.githubusercontent.com/RADM90/MechaShifty/main/data/'); }
 
-  const [r, c, ...tables] = await Promise.all([
+  const [r, c, chip, ...tables] = await Promise.all([
     fetchJSON(base + 'cp_rules.json'),
     // 큐브 이름은 표시용이라, 없으면 레벨만 보여주고 계속 간다 (구 배포본 대비)
     fetchJSON(base + 'cubes.json').catch(() => null),
+    // 스킬칩 소모량도 표시용이다
+    fetchJSON(base + 'raw/skill_chip_req.json').catch(() => null),
     ...NEED.map(k => fetchJSON(`${base}raw/${k}.json`)),
   ]);
   rules = r;
   cubes = (c && c.cubes) || {};
+  chips = chip?.rows || null;
   T = buildTables(Object.fromEntries(NEED.map((k, i) => [k, tables[i]])));
 }
 
@@ -96,7 +103,7 @@ function defaults() {
 
 function load() {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORE));
+    const saved = JSON.parse(readText(STORE));
     if (saved && saved.rid && ctx.nikkes.some(n => n.rid === saved.rid)) return adopt(saved);
   } catch { /* 저장값이 깨졌으면 기본값으로 */ }
   return defaults();
@@ -116,7 +123,10 @@ function renameOptions(v) {
   }
   return v;
 }
-const save = () => localStorage.setItem(STORE, JSON.stringify(input));
+/* 니케를 한 번이라도 골랐는지 - 아니면 목록 첫 줄을 보여 준다 */
+const picked = () => readText(STORE) != null;
+/* 예시 계정은 저장하지 않는다 */
+const save = () => { if (!importApi?.isSample()) writeText(STORE, JSON.stringify(input)); };
 
 /* 선택한 니케의 고정 속성을 입력에 얹는다. */
 function resolved(src = input) {
@@ -129,6 +139,18 @@ function resolved(src = input) {
     defWeapon: rules.def_weapon_override?.[n.rid] || n.weapon_type,
     _nikke: n,
   };
+}
+
+/* 니케 하나에 쓰는 성장 항목 중 한 단계에 전투력이 가장 많이 오르는 것 (목록의 '최대 상승' 열).
+   콘솔은 여러 니케에 함께 걸리는 값이라 뺀다. 옵션은 올릴 단계가 남은 줄이 있을 때만 센다. */
+const STEP_LEVEL = ADJ_LEVELS.at(-1);
+function bestStep(src) {
+  const n = resolved(src), m = n && marginRows(n, STEP_LEVEL);
+  if (!m) return null;
+  const left = pick => (n.gear || []).some(g => g.tier === '오버로드' && (g.options || []).some(o => pick(o.name) && o.level < 15));
+  return [['brk', m.brk], ['core', m.core], ['elem', left(x => x === '우코') ? m.elem : 0], ['other', left(x => x !== '우코') ? m.other : 0]]
+    .filter(([, gain]) => gain > 0).map(([kind, gain]) => ({ kind, gain }))
+    .sort((a, b) => b.gain - a.gain)[0] || { kind: null, gain: 0 };
 }
 
 /* ── 한 단계당 전투력 증가 ─────────────────────────────────────
@@ -163,7 +185,7 @@ function marginRows(n, lv) {
   };
 }
 
-function renderMargin(n) {
+function renderMargin(n, trial) {
   const box = el('div', 'cp-detailRow');
   box.appendChild(el('h4', 'cp-rowLbl', t('cp.margin')));
 
@@ -180,31 +202,30 @@ function renderMargin(n) {
   const lim = limits(n.rarity);
   const lines = [
     [t('cp.marginBreak'), r => r?.brk,
-      lim.break ? t('cp.marginMaxed') : t('cp.marginNoBreak'), null],
-    [t('cp.marginCore'), r => r?.core, t('cp.marginMaxed'),
-      lim.core ? t('cp.marginLocked') : t('cp.marginNoCore')],
+      null, lim.break ? null : t('cp.marginNoBreak')],
+    [t('cp.marginCore'), r => r?.core, null, lim.core ? null : t('cp.marginNoCore')],
     [t('cp.console_공용'), r => r?.공용],
     [t('cp.console_클래스'), r => r?.클래스],
     [t('cp.console_기업'), r => r?.기업],
     [t('cp.marginElem'), r => r?.elem],
     [t('cp.marginOther'), r => r?.other],
   ];
-  for (const [label, get, whyZero, whyNone] of lines) {
+  for (const [label, get, , whyNone] of lines) {
     const tr = el('tr');
-    tr.appendChild(el('td', null, label));
-    for (const r of per) {
-      const v = get(r);
-      /* 0 은 '못 구했다'가 아니라 '더 올릴 수 없다'는 뜻이라 '+0' 이 아닌 '0' 으로 쓴다. */
-      const td = el('td', 'num', v == null ? '-' : v ? '+' + fmt(v) : '0');
-      const why = v == null ? whyNone : v ? null : whyZero;
-      if (why) td.title = why;
-      tr.appendChild(td);
+    const vals = per.map(get);
+    const none = whyNone && vals.every(v => !v);
+    const name = el('td', null, label);
+    if (none) name.appendChild(el('small', 'cp-marginWhy', whyNone));
+    tr.appendChild(name);
+    for (const v of vals) {
+      /* 0 은 '못 구했다'가 아니라 '더 올릴 수 없다'는 뜻이다 */
+      tr.appendChild(el('td', 'num', v == null || none ? '-' : v ? '+' + fmt(v) : t('cp.marginMax')));
     }
     body.appendChild(tr);
   }
   tbl.appendChild(body);
   box.appendChild(scrollBox(tbl));
-  box.appendChild(el('p', 'cp-note', t('cp.marginHint')));
+  box.appendChild(el('p', 'cp-note', (trial ? t('cp.marginTrial') + ' ' : '') + t('cp.marginHint')));
   return box;
 }
 
@@ -245,51 +266,44 @@ function renderOverload(n) {
 /* ── 옵션작 탭으로 넘기기 ─────────────────────────────────────
    니파고(옵션작) 탭은 니케 한 명의 네 부위를 함께 계산한다 - 오버로드 부위를 한 번에 넘긴다.
    계산기 자료에는 영구 잠금 정보가 없어 니파고 쪽에서 '미확인'으로 받는다. */
-function simButton(n) {
+function simButton(n, trial) {
   const ol = SLOTS.map(slot => (n.gear || []).find(g => g.slot === slot))
     .filter(g => g && g.tier === '오버로드' && g.options?.length);
 
   const btn = el('button', 'cp-simBtn', t('cp.olSim'));
   btn.type = 'button';
-  btn.title = t('cp.olSimHint');
   btn.disabled = !ol.length || !ctx.goTab;
   if (btn.disabled) return btn;
-
-  /* 옵션작 탭의 입력을 덮어쓰므로 먼저 묻는다 - 예일 때만 이 니케의 장비를 넘긴다.
-     아니오면 아무것도 넘기지 않고 탭만 옮긴다 (옵션작에 있던 입력은 그대로). */
-  const go = seed => {
-    closeTip();
-    const next = seed
-      /* 니파고는 계산기와 따로 불러오는 모듈이라 여기서 직접 집어넣는다. */
-      ? import('./nipago.js').then(m => m.seedGear({ rid: n.rid, gear: n.gear }))
-      : Promise.resolve();
-    next.finally(() => ctx.goTab('nipago'));
-  };
 
   btn.setAttribute('aria-expanded', 'false');
   btn.onclick = () => {
     const body = el('div', 'cp-tipBody cp-simAsk');
-    body.appendChild(el('p', 'cp-simHint', t('cp.olSimAsk', ol.length)));
+    body.appendChild(el('p', 'cp-simHint', (trial ? t('cp.olSimReal') + ' ' : '') + t('cp.olSimAsk', ol.length)));
     const row = el('div', 'cp-simBtns');
-    const yes = el('button', 'cp-simYes', t('cp.yes'));
+    const yes = el('button', 'cp-simYes', t('cp.olSimGo'));
     yes.type = 'button';
-    yes.onclick = () => go(true);
-    const no = el('button', 'cp-simNo', t('cp.no'));
+    yes.onclick = () => {
+      closeTip();
+      /* 니파고는 계산기와 따로 불러오는 모듈이라 여기서 직접 집어넣는다. */
+      import('./nipago.js').then(m => m.seedGear({ rid: n.rid, gear: n.gear })).finally(() => ctx.goTab('nipago'));
+    };
+    const no = el('button', 'cp-simNo', t('cp.cancel'));
     no.type = 'button';
-    no.onclick = () => go(false);
+    no.onclick = () => { closeTip(); btn.focus({ preventScroll: true }); };
     row.append(yes, no);
     body.appendChild(row);
     openTip(btn, t('cp.olSim'), body);
-    yes.focus();
+    yes.focus({ preventScroll: true });
   };
   return btn;
 }
 
 /* 부위별 상세 - 어느 장비에 무엇이 붙어 있는지 그대로 편다. */
-function renderOverloadBySlot(n) {
+/* own: 실제 값. 옵션작 탭에는 바꿔 본 장비가 아니라 실제 장비를 보낸다 */
+function renderOverloadBySlot(n, own, trial) {
   const box = el('div', 'cp-detailRow');
   const head = el('div', 'cp-rowHead');
-  head.append(el('h4', 'cp-rowLbl', t('cp.olBySlot')), simButton(n));
+  head.append(el('h4', 'cp-rowLbl', t('cp.olBySlot')), simButton(own ? resolved(own) : n, trial));
   box.appendChild(head);
 
   const ol = (n.gear || []).filter(g => g.tier === '오버로드' && g.options?.length);
@@ -340,62 +354,14 @@ function renderOverloadBySlot(n) {
 function fitOlGrid(root) {
   for (const grid of root.querySelectorAll('.cp-olGrid')) {
     grid.classList.remove('is-stacked');
-    const tight = [...grid.querySelectorAll('.cp-olName')]
-      .some(n => n.scrollWidth > n.clientWidth + 1);
+    /* scrollWidth 는 정수로 반올림돼 1px 안쪽의 잘림을 놓친다 - 글자 상자를 소수점까지 잰다 */
+    const range = document.createRange();
+    const tight = [...grid.querySelectorAll('.cp-olName')].some(n => {
+      range.selectNodeContents(n);
+      return range.getBoundingClientRect().width > n.getBoundingClientRect().width + 0.05;
+    });
     grid.classList.toggle('is-stacked', tight);
   }
-}
-
-/* ── 눌러서 여는 상자 ─────────────────────────────────────────
-   상세 카드에서 두 군데가 쓴다 - 전투력 숫자의 계산식, 그리고 옵션 시뮬레이션의 부위 고르기. */
-let tipState = null;
-
-function closeTip() {
-  if (!tipState) return;
-  tipState.node.remove();
-  tipState.anchor.setAttribute('aria-expanded', 'false');
-  removeEventListener('keydown', tipState.onKey, true);
-  removeEventListener('pointerdown', tipState.onOut, true);
-  removeEventListener('resize', closeTip);
-  removeEventListener('scroll', closeTip, true);
-  tipState = null;
-}
-
-function openTip(anchor, title, body) {
-  const same = tipState && tipState.anchor === anchor;
-  closeTip();
-  if (same) return;                       // 같은 숫자를 다시 누르면 닫힌다
-
-  const node = el('div', 'cp-tip');
-  node.setAttribute('role', 'dialog');
-  const head = el('div', 'cp-tipHead');
-  head.appendChild(el('span', 'cp-tipTitle', title));
-  const x = el('button', 'cp-tipX', '×');
-  x.type = 'button';
-  x.setAttribute('aria-label', t('cp.close'));
-  x.onclick = closeTip;
-  head.appendChild(x);
-  node.append(head, body);
-  document.body.appendChild(node);
-
-  /* 눌린 숫자 바로 아래에 왼쪽을 맞춰 놓고, 화면 밖으로 나가면 안쪽으로 당긴다. */
-  const a = anchor.getBoundingClientRect();
-  const b = node.getBoundingClientRect();
-  const x0 = Math.max(8, Math.min(a.left, innerWidth - b.width - 8));
-  const below = a.bottom + 8;
-  const y0 = below + b.height > innerHeight - 8 && a.top - b.height - 8 > 8
-    ? a.top - b.height - 8 : Math.min(below, Math.max(8, innerHeight - b.height - 8));
-  node.style.left = x0 + 'px';
-  node.style.top = y0 + 'px';
-
-  anchor.setAttribute('aria-expanded', 'true');
-  const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); closeTip(); anchor.focus(); } };
-  const onOut = e => { if (!node.contains(e.target) && e.target !== anchor) closeTip(); };
-  tipState = { node, anchor, onKey, onOut };
-  addEventListener('keydown', onKey, true);
-  addEventListener('pointerdown', onOut, true);
-  addEventListener('resize', closeTip);
-  addEventListener('scroll', closeTip, true);
 }
 
 /* 툴팁 속 내용 - 스탯 3종 + 계산 분해. */
@@ -462,55 +428,61 @@ function growthBadges(n) {
   return out;
 }
 
-/* ── 큐브 교체 ────────────────────────────────────────────────
-   게임 API 는 큐브 보관함을 주지 않아서, 불러온 계정의 니케들이 낀 큐브(전투·아레나 세팅)만 고를 수 있다 (roster.js rosterCubes).
-   전투력에는 큐브 종류가 아니라 레벨만 들어간다. 목록은 아이콘·약칭·레벨만 보여 주고 이름은 마우스를 올리면 뜬다. */
-function cubeChip(root, n) {
-  const b = el('button', 'cp-simBtn cp-cubeChip', t('cp.cubeSwap'));
+/* ── 값 바꿔 보기 ─────────────────────────────────────────────
+   바꾼 값은 계산기 입력(input)에 두고 불러온 계정의 값과 비교한다. 다른 니케를 고르면 실제 값으로 돌아간다. */
+let trying = false, trySlot = SLOTS[0];
+/* 고른 니케의 실제 값 */
+const ownInput = n => { const v = importApi && importApi.inputFor(n._nikke); return v ? adopt(v) : null; };
+
+function trialCtx(root, own) {
+  const change = (key, val) => { hideToast('trial'); input = withValue(input, key, val, own); save(); redrawResult(root); };
+  return {
+    t, lang: ctx.lang, fmt, now: input, own, level: STEP_LEVEL, slot: trySlot, change,
+    name: ctx.nameOf(ctx.byRid.get(own.rid)), levels: [...new Set([...ADJ_LEVELS, own.level])],
+    cp: (v, lv) => cpOf(v, lv)?.cp || 0,
+    grades: gradesFor(ctx.byRid.get(own.rid)?.rarity), bondMax: T.bondMax, chips,
+    cubeIds: Object.keys(cubes), cubesOwned: rosterCubes(ctx.byRid.get(own.rid))?.list || [], cubeInfo,
+    pickSlot: slot => { trySlot = slot; redrawResult(root); },
+    reset: () => { input = own; save(); redrawResult(root); },
+  };
+}
+function tryButton(root) {
+  const b = el('button', 'cp-simBtn cp-tryBtn', t('cp.try'));
   b.type = 'button';
-  b.setAttribute('aria-haspopup', 'dialog');
-  b.setAttribute('aria-expanded', 'false');
-  b.onclick = () => openTip(b, t('cp.cubeSwap'), cubeList(root, n));
+  b.setAttribute('aria-expanded', String(trying));
+  b.onclick = () => { trying = !trying; redrawResult(root); };
   return b;
 }
 
-function cubeList(root, n) {
-  const box = el('div', 'cp-tipBody cp-cubeList');
-  const own = rosterCubes(n._nikke);
-  const curTid = n.cube === '미착용' ? null : n.cubeTid;
-  const pick = (tid, level) => {
-    input.cube = level ? String(level) : '미착용';
-    input.cubeTid = level ? tid : null;
-    save();
-    paint(root);
-  };
-  const opts = el('div', 'cp-cubeOpts');
-  const opt = (tid, level, kids, title) => {
-    const on = tid === curTid;
-    const o = el('button', 'cp-cubeOpt' + (on ? ' is-on' : ''));
-    o.type = 'button';
-    o.setAttribute('aria-pressed', String(on));
-    if (title) o.title = title;
-    o.append(...kids);
-    o.onclick = () => pick(tid, level);
-    opts.appendChild(o);
-  };
-  opt(null, 0, [el('span', 'cp-cubeOptNone', '-'), el('span', 'cp-cubeOptName', t('cp.none'))]);
-  for (const c of (own && own.list) || []) {
-    const info = cubeInfo(c.tid);
-    const ic = ctx.iconEl('cube', c.tid);
-    opt(c.tid, c.level, [
-      ic || el('span', 'cp-cubeOptNone', '?'),
-      el('span', 'cp-cubeOptName', info ? info.short : '#' + c.tid),
-      el('span', 'cp-cubeOptLv', String(c.level)),
-      c.tid === own.equipped ? el('span', 'cp-cubeOptTag', t('cp.cubeEquipped')) : null,
-    ].filter(Boolean), info ? info.name : null);
-  }
-  box.appendChild(opts);
-  if (!own || !own.list.length) box.appendChild(el('p', 'cp-note', t(own ? 'cp.cubeNoneOwned' : 'cp.cubeNoAccount')));
-  box.appendChild(el('p', 'cp-note', t('cp.cubeNote')));
-  return box;
+/* 결과 칸만 다시 그린다. 누른 칸의 포커스와 화면 위치를 지킨다.
+   숫자를 고치다 다른 단추를 누르면 그 누르기가 끝난 뒤에 그린다 - 먼저 그리면 누르던 단추가 사라진다. */
+let pressing = false;
+addEventListener('pointerdown', () => { pressing = true; }, true);
+/* 셀렉트는 목록이 열리면 pointerup 이 오지 않을 수 있어 change 에서도 끝난 것으로 본다 */
+for (const type of ['pointerup', 'pointercancel']) addEventListener(type, () => { pressing = false; }, true);
+addEventListener('change', e => { if (e.target.tagName === 'SELECT') pressing = false; }, true);
+function redrawResult(root) {
+  if (pressing) { addEventListener('pointerup', () => setTimeout(() => redrawResult(root)), { once: true }); return; }
+  const out = root.querySelector('.cp-out'), at = document.activeElement;
+  if (!out) return;
+  const held = out.contains(at) ? at : null, key = held?.closest('[data-k]')?.dataset.k, part = held?.dataset.r;
+  const row = key && out.querySelector(`[data-k="${key}"]`);
+  const spot = row || (held && held.closest('.cp-detailNameRow, .cp-trial')), top = spot ? spot.getBoundingClientRect().top : null;
+  closeTip();
+  out.replaceWith(renderResult(root));
+  fitOlGrid(root);
+  sayTrial();
+  if (!held) return;
+  const next = key && root.querySelector(`[data-k="${key}"]`);
+  const pick = next && [next, ...next.querySelectorAll('[data-r]')].filter(x => x.dataset.r && !x.disabled);
+  const to = pick?.find(x => x.dataset.r === part) || pick?.find(x => x.dataset.r === 'v') || pick?.[0] || root.querySelector('.cp-tryBtn');
+  to?.focus({ preventScroll: true });
+  if (next && top != null) scrollBy(0, next.getBoundingClientRect().top - top);
 }
+/* 합계 증감을 화면 낭독기에 알린다 - 결과 칸은 새로 만들어지므로 따로 둔 자리에 적는다 */
+const said = el('p', 'sr-only');
+said.setAttribute('role', 'status');
+function sayTrial() { said.textContent = mounted?.querySelector('.cp-trialTxt')?.textContent || ''; }
 
 /* ── 상세정보 카드 ────────────────────────────────────────────
    1행 최종 전투력 3종 · 2행 오버로드 종합 · 3행 부위별 상세 · 4행 콘솔/옵션 1단계당 증가분. */
@@ -520,12 +492,18 @@ function renderDetail(root, n, r) {
   const head = el('div', 'cp-detailHead');
   const who = el('div', 'cp-detailWho');
   const nm = ctx.nameOf(n._nikke);
-  const nameEl = el('span', 'cp-detailName', nm);
+  const nameEl = el('h3', 'cp-detailName', nm);
   const mark = ctx.overspecMark && ctx.overspecMark(n._nikke.corporation_sub_type);
   if (mark) nameEl.appendChild(mark);
-  /* 큐브 변경 칩은 이름 줄 오른쪽에 둔다 - 아래 아이콘 줄이 카드 폭을 다 쓰도록. */
+  const own = ownInput(n), trial = !!own && changedKeys(input, own).length > 0;
+  /* 단추는 이름 줄 오른쪽에 둔다 - 아래 아이콘 줄이 카드 폭을 다 쓰도록. */
   who.appendChild(el('div', 'cp-detailNameRow'));
-  who.lastChild.append(nameEl, cubeChip(root, n));
+  const back = el('button', 'cp-simBtn cp-toList', t('cp.toList'));
+  back.type = 'button';
+  back.onclick = () => importApi.focusCurrent();
+  const acts = el('div', 'cp-headActs');
+  acts.append(back, ...(own ? [tryButton(root)] : []));
+  who.lastChild.append(nameEl, acts);
   /* 목록에서는 속성·버스트만 아이콘으로 찍으므로, 나머지 축은 여기서 다 보여준다. */
   const tags = el('div', 'cp-tags');
   const src = n._nikke;
@@ -547,6 +525,8 @@ function renderDetail(root, n, r) {
   head.appendChild(who);
 
   card.appendChild(head);
+  const tc = own && trialCtx(root, own);
+  if (tc && (trying || trial)) card.appendChild(trialBar(tc));
 
   /* 1행 - 최종 전투력 3종. Lv.40 을 가장 크게, 이어서 Lv.400, 현재 레벨 순. */
   const row1 = el('div', 'cp-detailRow');
@@ -564,6 +544,10 @@ function renderDetail(root, n, r) {
       btn.disabled = true;
     }
     c.appendChild(btn);
+    if (trial && res) {
+      const was = tc.cp(own, res.level);
+      c.appendChild(el('span', 'cp-cpWas' + (res.cp < was ? ' is-down' : ''), `${t('cp.trialReal', fmt(was))} (${signed(res.cp - was, fmt)})`));
+    }
     return c;
   };
   for (const lv of ADJ_LEVELS) {
@@ -573,10 +557,17 @@ function renderDetail(root, n, r) {
   if (!ADJ_LEVELS.includes(r.level)) cps.appendChild(cell(t('cp.lvCur', r.level), r));
   row1.appendChild(cps);
   card.appendChild(row1);
+  /* 한 단계당 증가량은 값을 바꿔 볼 때만 보인다 */
+  if (tc && trying) card.append(renderMargin(n, trial), trialPanel(tc));
 
-  card.appendChild(renderOverload(n));       // 2행
-  card.appendChild(renderOverloadBySlot(n)); // 3행
-  card.appendChild(renderMargin(n));         // 4행
+  const info = [renderOverload(n), renderOverloadBySlot(n, own, trial)];  // 2-3행
+  /* 조절하는 동안에는 읽기 전용 칸을 접어 둔다 */
+  if (tc && trying) {
+    const ref = fold('try:Ref', t('cp.tryRef'), false, info);
+    ref.ontoggle = () => fitOlGrid(root);
+    card.appendChild(ref);
+  }
+  else card.append(...info);
   return card;
 }
 
@@ -645,18 +636,44 @@ function importPanel(root) {
       t, L: ctx.L, lang: ctx.lang, nameOf: ctx.nameOf,
       iconEl: ctx.iconEl, overspecMark: ctx.overspecMark, nikkeMatcher: ctx.nikkeMatcher,
       nikkes: ctx.nikkes, byCode: byCode(),
-      bondMax: T.bondMax, levels: ADJ_LEVELS, cpOf, cubes, olTotals: overloadTotals,
-      applyResearch: fresh => { applyResearch(fresh); save(); },
-      /* Refresh stale */
+      bondMax: T.bondMax, levels: ADJ_LEVELS, stepLevel: STEP_LEVEL, bestStep, cpOf, cubes, olTotals: overloadTotals,
+      applyResearch: (fresh, temp) => { applyResearch(fresh, temp); if (!temp && picked()) save(); },
+      /* 불러온 자료가 바뀌면 고른 니케의 값도 새로 읽는다 */
       onAccount: () => {
+        hideToast('trial');
         const fresh = importApi.inputFor(ctx.byRid.get(input.rid));
-        if (fresh) { input = adopt(fresh); save(); }
+        if (fresh && picked()) { input = adopt(fresh); save(); }
         paint(root);
       },
-      onPick: picked => { input = adopt(picked); save(); paint(root); reveal(root); },
+      onClear: clearAccount,
+      snapshot: snapshotAccount,
+      onGone: () => { research = noResearch(); input = defaults(); },
+      onPick: v => {
+        const was = input, n = resolved(was), own = n && ownInput(n), lost = own ? changedKeys(was, own).length : 0;
+        hideToast('trial');
+        readNote = importApi.status();
+        input = adopt(v); save(); paint(root); reveal(root);
+        if (!lost) return;
+        showToast(t('cp.trialLost', ctx.nameOf(n._nikke), lost), { key: 'trial', action: t('np.undoDo'), close: t('ui.close'),
+          onAction: () => { input = was; trying = true; save(); paint(mounted); mounted.querySelector('.cp-tryBtn')?.focus({ preventScroll: true }); } });
+      },
     });
   }
   return importEl;
+}
+
+/* 계정에서 온 계산기 입력과 콘솔 레벨을 지금 상태로 되돌리는 함수를 만든다. */
+function snapshotAccount() {
+  const was = JSON.stringify({ input, research }), stored = [STORE, RESEARCH_STORE].map(k => [k, readText(k)]);
+  return () => { ({ input, research } = JSON.parse(was)); for (const [k, v] of stored) writeText(k, v); };
+}
+/* '지우기' - 계산기 입력과 콘솔 레벨도 함께 지운다. 되돌리는 함수를 돌려준다. */
+function clearAccount() {
+  const undo = snapshotAccount();
+  dropText(STORE); dropText(RESEARCH_STORE);
+  research = noResearch();
+  input = defaults();
+  return undo;
 }
 
 /* 한 단으로 접히는 폭(모바일)에서는 목록과 결과가 위아래로 떨어져 있다. */
@@ -678,18 +695,39 @@ function paint(root) {
   /* 니케 목록 스크롤 - 화면 전체 스크롤이 올라가는 것은 의도된 동작이라 그대로 둔다. */
   const listScroll = root.querySelector('.cp-roster .cp-scroll');
   const listTop = listScroll ? listScroll.scrollTop : 0;
+  const held = root.contains(document.activeElement) ? document.activeElement : null;
   root.textContent = '';
   const wrap = el('div', 'cp-wrap');
   const left = el('div', 'cp-left');
   left.appendChild(importPanel(root));
   wrap.appendChild(left);
-  wrap.appendChild(renderResult(root));
+  const acc = importApi.account();
+  /* 고른 니케가 이 계정에 없으면(처음 불러왔을 때) 목록 첫 줄의 니케를 고른다 */
+  if (acc && (!picked() || !importApi.inputFor(ctx.byRid.get(input.rid)))) {
+    const first = importApi.firstInput();
+    if (first) { input = adopt(first); save(); }
+  }
+  /* 계정이 없으면 보여 줄 니케가 없다 - 목록 자리의 안내만 둔다 */
+  if (acc) wrap.appendChild(renderResult(root));
+  importApi.mark(input.rid);
   /* 한 단으로 접혔을 때 결과를 목록 위로 올릴지 (style.css). */
-  wrap.classList.toggle('has-roster', !!(importApi && importApi.account()));
-  root.appendChild(wrap);
+  wrap.classList.toggle('has-roster', !!acc);
+  /* 한 단 배치에서는 불러오기 안내가 결과 아래에 있어, 새 안내는 맨 위에도 적는다 */
+  const note = importApi.status();
+  if (acc && note && !note.bad && note !== readNote) {
+    const bar = el('div', 'cp-arrive');
+    const go = el('button', 'cp-simBtn', t('cp.toList'));
+    go.type = 'button';
+    go.onclick = () => importApi.focusCurrent();
+    bar.append(el('span', null, note.text), go);
+    root.prepend(bar);
+  }
+  root.append(wrap, said);
   /* 같은 목록 패널이 되돌아온 경우에만 (언어가 바뀌면 새로 만들어지므로 맨 위가 맞다) */
   const back = root.querySelector('.cp-roster .cp-scroll');
   if (back && back === listScroll && listTop) back.scrollTop = listTop;
+
+  if (held && root.contains(held)) held.focus({ preventScroll: true });
 
   fitOlGrid(root);
   // 폰트가 늦게 오면 글자 폭이 달라진다 - 오고 나서 한 번 더 잰다
@@ -698,28 +736,30 @@ function paint(root) {
   mounted = root;
   if (!fitBound) {
     fitBound = true;
-    addEventListener('resize', () => { if (mounted) fitOlGrid(mounted); });
+    addEventListener('resize', () => {
+      if (mounted) fitOlGrid(mounted);
+    });
   }
 }
 let mounted = null, fitBound = false;
+let readNote = null;                 // 니케를 고른 뒤에는 다시 보이지 않을 불러오기 안내
 
 /* 리사이클 룸 연구(콘솔) 레벨은 계정 단위 값이라 니케 입력(cp.input)과 따로 둔다. */
 const RESEARCH_STORE = 'cp.research';
+const noResearch = () => ({ common: 0, class: {}, corporation: {} });
 let research = loadResearch();
 
 function loadResearch() {
   try {
-    const s = JSON.parse(localStorage.getItem(RESEARCH_STORE));
+    const s = JSON.parse(readText(RESEARCH_STORE));
     if (s && s.class && s.corporation) return s;
   } catch { /* 깨졌으면 빈 값으로 */ }
-  return { common: 0, class: {}, corporation: {} };
+  return noResearch();
 }
-const saveResearch = () => {
-  try { localStorage.setItem(RESEARCH_STORE, JSON.stringify(research)); } catch { /* 무시 */ }
-};
+const saveResearch = () => writeText(RESEARCH_STORE, JSON.stringify(research));
 
-function applyResearch(fresh) {
-  if (fresh) { research = fresh; saveResearch(); }
+function applyResearch(fresh, temp) {
+  if (fresh) { research = fresh; if (!temp) saveResearch(); }
   const n = ctx.byRid.get(input.rid);
   if (!n) return;
   input.console = {
@@ -747,12 +787,14 @@ export async function renderCalc(root, context) {
   codeMap = null;
   if (!T) {
     root.textContent = '';
-    root.appendChild(el('p', 'notice', t('cp.loading')));
+    const wait = el('p', 'notice', t('cp.loading'));
+    wait.setAttribute('role', 'status');
+    root.appendChild(wait);
     try {
       await loadAll();
     } catch (err) {
       root.textContent = '';
-      root.appendChild(el('p', 'notice notice-error', String(err.message || err)));
+      root.appendChild(loadError(t, err, () => renderCalc(root, ctx)));
       return;
     }
     input = load();
