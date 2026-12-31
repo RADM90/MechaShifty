@@ -5225,5 +5225,32 @@
   "attack_type": "Metal",
   "burst": "Step2",
   "release_date": "2026-12-03"
+ },
+ {
+  "rid": "c474",
+  "resource_id": 474,
+  "id": 447401,
+  "name_code": 5191,
+  "name": {
+   "ko": "도로시 : 갓데스",
+   "en": "Dorothy: Goddess",
+   "ja": "ドロシー：ゴッデス"
+  },
+  "aliases": [
+   "2로시",
+   "도시가스",
+   "도시갓스",
+   "갓로시"
+  ],
+  "rarity": "SSR",
+  "class": "Supporter",
+  "corporation": "PILGRIM",
+  "corporation_sub_type": null,
+  "squad": "Goddess",
+  "element": "Water",
+  "weapon_type": "SMG",
+  "attack_type": "Metal",
+  "burst": "Step2",
+  "release_date": "2027-01-01"
  }
 ]
